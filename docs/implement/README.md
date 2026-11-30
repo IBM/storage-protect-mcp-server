@@ -14,7 +14,7 @@ Implementation specifications for each security domain of the IBM Storage Protec
 | [`impl-security-access.md`](impl-security-access.md) | Access Management | `commands/base.py`, `mcp_factory.py`, all `commands/**/*.py` |
 | [`impl-security-policy.md`](impl-security-policy.md) | Policy Management | `mcp_factory.py`, `commands/operations/approval.py`, `commands/operations/misc.py` |
 | [`impl-security-integrations.md`](impl-security-integrations.md) | Secure Integrations | `http_server.py`, `commands/system/conn.py`, `config.py` |
-| [`impl-security-non-repudiation.md`](impl-security-non-repudiation.md) | Non-Repudiation & Forensics | `mcp_factory.py`, `http_server.py`, `tests/test_security_controls.py` |
+| [`impl-security-non-repudiation.md`](impl-security-non-repudiation.md) | Non-Repudiation & Forensics | `mcp_factory.py`, `http_server.py`, `tests/test_sec_audit_trail.py` |
 
 ---
 
@@ -24,7 +24,7 @@ Each implementation document corresponds directly to a design document in [`../d
 
 - The exact files and functions changed
 - Code-level rationale for decisions made during implementation
-- Test coverage references (`tests/test_security_controls.py`, `tests/test_cli_wrapper.py`)
+- Test coverage references (`tests/test_sec_*.py`, `tests/test_cli_wrapper.py`)
 - Residual risk notes and assumptions
 
 ---

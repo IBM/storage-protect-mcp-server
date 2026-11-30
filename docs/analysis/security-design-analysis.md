@@ -91,7 +91,7 @@ To maintain compliance with the MCP server network security controls, configure 
 
 3. **Atomic File Permission Verification (CRED-3)**:
    - [`config.secure_startup()`](../../src/sp_mcp_server/config.py:117) performs an atomic POSIX permission check (`check_env_file_permissions()`) ensuring the `.env` file is restricted to owner read/write (e.g., `0600`) before calling `load_dotenv()`.
-   - All 16 entry points (`main.py` and all `main_*.py` domain entry points) execute `secure_startup()` at initialization.
+   - All 26 entry points (`main.py` and all 25 `main_*.py` domain entry points) execute `secure_startup()` at initialization.
 
 4. **Masked Command Execution for Password-Bearing Operations**:
    - Password-bearing administrative commands (`REGISTER ADMIN`, `UPDATE ADMIN ... PASSWORD=`, `REGISTER NODE`, `UPDATE NODE ... PASSWORD=`, `DEFINE CONNECTION`) use [`BaseCommand._execute_silent_query()`](../../src/sp_mcp_server/commands/base.py:92) and [`DsmAdmcWrapper.execute_silent()`](../../src/sp_mcp_server/cli_wrapper.py:119), preventing plaintext credentials from leaking into application logs.

@@ -104,7 +104,7 @@ def pytest_sessionfinish(session, exitstatus):
                 f.write(f"Python.Version={sys.version.split()[0]}\n")
                 f.write("Project=ibm-storage-protect-mcp-server\n")
                 f.write("TestFramework=pytest-allure\n")
-                f.write("SecurityControls=OA-8,DAUTH-10,DAUTH-11,ACC-3,POL-4,NET-1,RG-1,CRED-3\n")
+                f.write("SecurityControls=OA-8,DAUTH-10,DAUTH-11,ACC-3,POL-4,NET-1,RG-1,CRED-3,LH-1..6,INT-3,INT-4\n")
                 f.write("Vulnerabilities=VUL0790479,VUL0790697\n")
         except Exception:
             pass

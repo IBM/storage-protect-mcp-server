@@ -16,7 +16,7 @@ Requirements traceability and security gap tracking for the IBM Storage Protect 
 
 ## Summary Status
 
-All 44 security requirements across seven domains are fully implemented, tested, and independently verified. The independent audit found no open findings. See [`audit-report.md`](audit-report.md) for the complete verification record (88 tests passing).
+All security requirements across all seven domains, post-remediation controls, and log hardening defenses are fully implemented, tested, and independently verified. See [`audit-report.md`](audit-report.md) for the complete verification record (152 tests collected across 11 modules: 136 passed, 16 platform-skipped on Windows, 0 failures; 152 passed on Linux).
 
 ---
 

@@ -39,7 +39,7 @@ def setup_allure_metadata(results_dir: Path) -> None:
         f"Python.Version={sys.version.split()[0]}\n"
         "Project=ibm-storage-protect-mcp-server\n"
         "TestFramework=pytest-allure\n"
-        "SecurityControls=OA-8,DAUTH-10,DAUTH-11,ACC-3,POL-4,NET-1,RG-1,CRED-3\n"
+        "SecurityControls=OA-8,DAUTH-10,DAUTH-11,ACC-3,POL-4,NET-1,RG-1,CRED-3,LH-1..6,INT-3,INT-4\n"
         "Vulnerabilities=VUL0790479,VUL0790697\n"
     )
     env_file.write_text(env_content, encoding="utf-8")

@@ -95,3 +95,64 @@ def test_server_config_validate_requires_credentials():
 
     assert valid.validate() is True
     assert invalid.validate() is False
+
+
+# ---------------------------------------------------------------------------
+# INT-4 Keyring-first password resolution tests (_get_password)
+# ---------------------------------------------------------------------------
+
+
+def test_get_password_prefers_keyring(monkeypatch):
+    """INT-4: Keyring takes priority over environment variable when available."""
+    from sp_mcp_server.config import _get_password
+    import sp_mcp_server.config as cfg_module
+
+    monkeypatch.setattr(cfg_module, "_KEYRING_AVAILABLE", True)
+    monkeypatch.setattr(cfg_module._keyring, "get_password", lambda service, user: "keyring_secret_123")
+    monkeypatch.setenv("SP_TEST_PW_ENV", "env_secret_456")
+
+    pwd = _get_password("test_admin", "SP_TEST_PW_ENV")
+    assert pwd == "keyring_secret_123"
+
+
+def test_get_password_falls_back_to_env_when_keyring_returns_none(monkeypatch):
+    """INT-4: When keyring does not contain password, fall back to environment variable."""
+    from sp_mcp_server.config import _get_password
+    import sp_mcp_server.config as cfg_module
+
+    monkeypatch.setattr(cfg_module, "_KEYRING_AVAILABLE", True)
+    monkeypatch.setattr(cfg_module._keyring, "get_password", lambda service, user: None)
+    monkeypatch.setenv("SP_TEST_PW_ENV", "env_secret_456")
+
+    pwd = _get_password("test_admin", "SP_TEST_PW_ENV")
+    assert pwd == "env_secret_456"
+
+
+def test_get_password_falls_back_to_env_on_keyring_exception(monkeypatch):
+    """INT-4: When keyring backend throws exception, catch and fall back to environment variable."""
+    from sp_mcp_server.config import _get_password
+    import sp_mcp_server.config as cfg_module
+
+    def failing_get_password(service, user):
+        raise RuntimeError("Keyring service unavailable")
+
+    monkeypatch.setattr(cfg_module, "_KEYRING_AVAILABLE", True)
+    monkeypatch.setattr(cfg_module._keyring, "get_password", failing_get_password)
+    monkeypatch.setenv("SP_TEST_PW_ENV", "env_secret_fallback")
+
+    pwd = _get_password("test_admin", "SP_TEST_PW_ENV")
+    assert pwd == "env_secret_fallback"
+
+
+def test_get_password_returns_none_when_neither_keyring_nor_env_present(monkeypatch):
+    """INT-4: Return None when neither keyring nor env var contains password."""
+    from sp_mcp_server.config import _get_password
+    import sp_mcp_server.config as cfg_module
+
+    monkeypatch.setattr(cfg_module, "_KEYRING_AVAILABLE", True)
+    monkeypatch.setattr(cfg_module._keyring, "get_password", lambda service, user: None)
+    monkeypatch.delenv("SP_TEST_PW_ENV", raising=False)
+
+    pwd = _get_password("test_admin", "SP_TEST_PW_ENV")
+    assert pwd is None
+

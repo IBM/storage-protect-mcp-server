@@ -106,7 +106,7 @@ class TestOAuth2SSESessionBinding:
     @allure.story("OA-8 / CWE-284 Privilege Downgrade Enforcement")
     @allure.title("TC-OA8-01: Reject privileged tool execution on SSE stream after privilege downgrade")
     @allure.severity(allure.severity_level.CRITICAL)
-    @allure.issue("VUL0790479", "HackerOne Advisory: Stale SSE Session Privilege Retention")
+    @allure.issue("VUL0790479", "Security Advisory: Stale SSE Session Privilege Retention")
     def test_sse_privilege_downgrade_rejected(self):
         """
         TC-OA8-01: Verify that lowering the privilege in SSESessionContext (e.g. from
@@ -169,7 +169,7 @@ class TestOAuth2SSESessionBinding:
     @allure.story("OA-8 / CWE-613 Call-Time Token Expiration")
     @allure.title("TC-OA8-02: Halt tool execution with AUTHENTICATION_REQUIRED when stream token expires")
     @allure.severity(allure.severity_level.CRITICAL)
-    @allure.issue("VUL0790479", "HackerOne Advisory: Expired SSE Token Retention")
+    @allure.issue("VUL0790479", "Security Advisory: Expired SSE Token Retention")
     def test_sse_expired_token_rejected(self):
         """
         TC-OA8-02: Verify that an expired token in SSESessionContext halts tool invocation
