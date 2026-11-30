@@ -103,11 +103,16 @@ pip install -e ".[dev]"
 git clone https://github.com/IBM/ibm-storage-protect-mcp-server.git /opt/sp-mcp/shared/src
 cd /opt/sp-mcp/shared/src
 pip install -e ".[dev]"
+# Optional HTTP/SSE transport support (installs PyJWT[crypto], uvicorn, starlette)
+pip install -e ".[sse]"
 ```
 
 ### Verify
 
 ```bash
+# Verify console script or python module
+sp-mcp-server --help
+# or
 python3 -m sp_mcp_server.main --help
 ```
 

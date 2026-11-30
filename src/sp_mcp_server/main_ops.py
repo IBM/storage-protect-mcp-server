@@ -11,8 +11,6 @@ from .server_groups import (
 )
 
 # CRED-3 / RG-2: permission check + dotenv in one atomic call
-secure_startup()
-
 # Configure logging
 logger = logging.getLogger("ibm-sp-mcp-server-ops")
 

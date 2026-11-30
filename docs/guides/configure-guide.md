@@ -222,7 +222,7 @@ python3 -m sp_mcp_server.main \
   --enable-servers system,operations,clients,policy,storage
 ```
 
-> **TLS is mandatory.** The server exits with `SECURITY [RG-5]` if `SP_TLS_CERT` or `SP_TLS_KEY` are missing or the files do not exist. Set `SP_MCP_ALLOW_HTTP_PLAINTEXT=1` **only** for loopback-only test deployments (emits an `ERROR` log).
+> **TLS is mandatory.** The server exits with `SECURITY [RG-5]` if `SP_TLS_CERT` or `SP_TLS_KEY` are missing or the files do not exist. When `SP_MCP_ALLOW_HTTP_PLAINTEXT=1` is set for test deployments, the server strictly restricts binding to loopback (`127.0.0.1`, configurable via `SP_MCP_HOST`) and will refuse to bind to wildcard (`0.0.0.0`) or external network interfaces without TLS.
 
 ### Verify the HTTP transport
 

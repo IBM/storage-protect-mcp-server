@@ -36,24 +36,30 @@ finally:
 
 In `handle_call_tool()`, the audit payload binds the user identity into the `DEFINE SCRATCHPADENTRY` message:
 ```python
-user_id = current_audit_user.get() or os.environ.get("SP_MCP_USER") or "local"
+raw_user = current_audit_user.get() or os.environ.get("SP_MCP_USER") or "local"
+# Sanitize to prevent SP command syntax breakage and length exceedance
+user_id = str(raw_user).replace('"', "").replace("'", "").strip()[:64]
 audit_msg = (
     f"MCP_AUDIT user={user_id} "
     f"tool={name} "
     f"priv={tool_privilege} "
     f"corr={correlation_id}"
-)
+)[:250]
 ```
 
-### 2.2 NR-4: Strict Fail-Closed Audit Mode
+### 2.2 NR-4: Strict Fail-Closed Audit Mode & Context Cleanup
 
-When `SP_MCP_STRICT_AUDIT=1` is set in the server environment, `handle_call_tool()` blocks execution if the SP ACTLOG scratchpad write fails:
+When `SP_MCP_STRICT_AUDIT=1` is set in the server environment, `handle_call_tool()` blocks execution if the SP ACTLOG scratchpad write fails. To prevent delegated credential leakage across failed audits, credential assignment is wrapped in an overarching `try...finally` block:
 ```python
 strict_audit = os.environ.get("SP_MCP_STRICT_AUDIT", "0") == "1"
-if _code != 0:
-    logger.error("SECURITY [POL-4 / RG-4 / NR-4]: Audit write FAILED...")
-    if strict_audit:
-        raise RuntimeError(f"Strict audit failure: unable to record ACTLOG entry ({_stderr})")
+try:
+    if _code != 0:
+        logger.error("SECURITY [POL-4 / RG-4 / NR-4]: Audit write FAILED...")
+        if strict_audit:
+            raise RuntimeError(f"Strict audit failure: unable to record ACTLOG entry ({_stderr})")
+    result = await asyncio.to_thread(cmd.execute, arguments or {})
+finally:
+    current_execution_credentials.set(None)
 ```
 
 ### 2.3 NR-5: ISO 8601 UTC Timestamp Formatting

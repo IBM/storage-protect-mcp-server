@@ -82,11 +82,15 @@ class ServerConfig:
     def credential_for(self, privilege: str) -> Optional[ModuleCredential]:
         """
         Return the narrowest available credential that satisfies 'privilege'.
+        Walks from the requested privilege tier UPWARDS to 'system'.
         Falls back to the legacy single credential if no per-module creds are set.
         """
-        # Walk from narrowest to the requested tier, return first match found
-        search_order = PRIVILEGE_TIERS[: PRIVILEGE_TIERS.index(privilege) + 1]
-        for tier in reversed(search_order):          # prefer the closest match
+        if privilege not in PRIVILEGE_TIERS:
+            raise ValueError(f"Unknown privilege tier: {privilege}")
+
+        req_idx = PRIVILEGE_TIERS.index(privilege)
+        # Search from requested tier upwards to system
+        for tier in PRIVILEGE_TIERS[req_idx:]:
             if tier in self.credentials:
                 return self.credentials[tier]
 
@@ -106,16 +110,29 @@ class ServerConfig:
 
 def _load_env_permission_check(env_path: str = ".env") -> None:
     """
-    CRED-3: Fail fast if the .env file is readable by group or other.
+    CRED-3: Fail fast if the .env file is readable by group or other, or not owned by process UID.
     Called before any secrets are loaded from it.
     """
     if not os.path.exists(env_path):
         return
-    mode = os.stat(env_path).st_mode
+
+    # Check symlinks (do not follow planted symlinks)
+    lstat_mode = os.lstat(env_path).st_mode
+    if stat.S_ISLNK(lstat_mode):
+        raise PermissionError(f"SECURITY [CRED-3]: '{env_path}' must not be a symbolic link.")
+
+    st = os.stat(env_path)
+    mode = st.st_mode
     if mode & (stat.S_IRGRP | stat.S_IROTH | stat.S_IWGRP | stat.S_IWOTH):
         raise PermissionError(
             f"SECURITY [CRED-3]: '{env_path}' has insecure permissions "
             f"({oct(mode & 0o777)}). Restrict to 600: chmod 600 {env_path}"
+        )
+
+    # UID ownership verification (POSIX)
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise PermissionError(
+            f"SECURITY [CRED-3]: '{env_path}' is owned by UID {st.st_uid}, but current process is UID {os.getuid()}."
         )
 
 

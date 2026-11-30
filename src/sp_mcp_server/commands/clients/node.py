@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, validate_sp_identifier
 
 class RegisterNode(BaseCommand):
     @property
@@ -32,7 +32,15 @@ class RegisterNode(BaseCommand):
             "required": ["client_name", "password", "domain_name"]
         }
     def execute(self, arguments: Dict[str, Any]) -> str:
+        client_name = arguments.get("client_name", "")
+        domain_name = arguments.get("domain_name", "")
         password = arguments.get("password", "")
+
+        try:
+            validate_sp_identifier(client_name, "client_name")
+            validate_sp_identifier(domain_name, "domain_name")
+        except ValueError as e:
+            return f"Error registering node: {str(e)}"
 
         # POL-2: pre-validate password length against server's MINPWLENGTH policy
         pw_error = self._validate_password_policy(password)
@@ -40,8 +48,8 @@ class RegisterNode(BaseCommand):
             return f"Error registering node: {pw_error}"
 
         cmd = (
-            f"REGISTER NODE {arguments['client_name']} {password} "
-            f"DOMAIN={arguments['domain_name']}"
+            f"REGISTER NODE {client_name} {password} "
+            f"DOMAIN={domain_name}"
         )
         # RG-3: password is embedded in the command string — use silent execution
         return self._execute_silent_query(cmd)
@@ -75,7 +83,14 @@ class RenameClient(BaseCommand):
             "required": ["current_name", "new_name"]
         }
     def execute(self, arguments: Dict[str, Any]) -> str:
-        return self._execute_simple_query(f"RENAME NODE {arguments['current_name']} {arguments['new_name']}")
+        current_name = arguments.get("current_name", "")
+        new_name = arguments.get("new_name", "")
+        try:
+            validate_sp_identifier(current_name, "current_name")
+            validate_sp_identifier(new_name, "new_name")
+        except ValueError as e:
+            return f"Error renaming node: {str(e)}"
+        return self._execute_simple_query(f"RENAME NODE {current_name} {new_name}")
 
 class SetClientLock(BaseCommand):
     @property

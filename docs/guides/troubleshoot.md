@@ -293,7 +293,7 @@ transmitted in cleartext. Do not use this in production.
 
 This is logged as `ERROR` but startup continues. This is the expected behaviour when `SP_MCP_ALLOW_HTTP_PLAINTEXT=1` is set for a loopback-only test deployment.
 
-> **Never use this in production.** Bearer tokens transmitted over plaintext HTTP expose the OIDC token to any network observer.
+> **Loopback Restriction & Security Warning:** When running in plaintext test mode, the server strictly binds to loopback (`127.0.0.1`, configurable via `SP_MCP_HOST`) and aborts with `SECURITY [NET-4]` if asked to bind to public or wildcard (`0.0.0.0`) interfaces. Never use plaintext HTTP in production; bearer tokens transmitted over plaintext HTTP expose OIDC tokens to eavesdropping.
 
 ---
 

@@ -93,6 +93,9 @@ All controls listed below are implemented in source, regression-tested, and conf
 | `SessionLease.password` zeroed on all removal paths | `session.SessionManager` — `revoke_session()`, `get_session()`, `cleanup_expired()`, `clear()` | `TestSessionCredentialLifecycle` (4 paths) |
 | `logout_session` tool revokes lease, zeros credential, clears audit context | [`commands/system/auth.LogoutSession`](../../src/sp_mcp_server/commands/system/auth.py) | `TestSessionCredentialLifecycle` (3 paths) |
 | `SessionManager` operations synchronized with `RLock` | `session.py` line 75 | Unit-level session lifecycle |
+| Stdio session persistence & multi-client isolation (DAUTH-10) | `session.py`, `mcp_factory.py` | `TestMultiClientDynamicAuthIsolation` |
+| SSE stream principal invariant enforcement & fail-closed POST intake (DAUTH-11) | `http_server.py` (`guarded_post_messages`, `StreamOwnershipRegistry`) | Integration stream tests |
+| Upward credential hierarchy resolution & dynamic auth tool registration bypass | `config.py` (`credential_for`), `mcp_factory.py` | `TestPrivilegeFiltering` |
 
 ---
 

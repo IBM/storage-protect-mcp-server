@@ -48,18 +48,24 @@ The flow below describes service-account registration. Dynamic and OIDC modes ad
 ```mermaid
 flowchart TD
     A[create_mcp_server] --> B[load_config]
-    B --> C[DsmAdmcWrapper]
-    C --> D[NET-1: session security check]
-    D --> E[QUERY ADMIN credentials FORMAT=DETAILED]
-    E --> F[_parse_sp_privilege stdout]
-    F --> G{account_privilege}
-    G --> H[_PRIVILEGE_SATISFIES lookup]
-    H --> I{for each tool class}
-    I --> J{required_privilege\nin satisfies?}
-    J -- yes --> K[register tool]
-    J -- no --> L[skip tool\nlog debug]
-    K --> M[Server ready with\nfiltered tool set]
+    B --> C{SP_MCP_AUTH_MODE\n== 'dynamic'?}
+    C -- yes --> D[Register all available tools\nEnforce privilege dynamically at call time]
+    C -- no --> E[DsmAdmcWrapper NET-1 gate]
+    E --> F[QUERY ADMIN credentials]
+    F --> G[parse_sp_privileges handles CSV & verbose]
+    G --> H{account_privilege}
+    H --> I[_PRIVILEGE_SATISFIES lookup]
+    I --> J{for each tool class}
+    J --> K{required_privilege\nin satisfies?}
+    K -- yes --> L[register tool]
+    K -- no --> M[skip tool\nlog debug]
+    L --> N[Server ready with\nfiltered tool set]
+    D --> N
 ```
+
+**ACC-2 Parsing & Registration Invariants:**
+1. **Shared Robust Output Parsing**: Startup privilege detection uses `parse_sp_privileges()`, which correctly parses both IBM Storage Protect comma-delimited output (`-DATAONLY=YES -COMMAdelimited`) and verbose `FORMAT=DETAILED` output. It extracts the broadest verified privilege tier across all five classes.
+2. **Dynamic Mode Bypass**: When `SP_MCP_AUTH_MODE == "dynamic"`, static tool filtering at startup is bypassed, and all tools are registered. This ensures dynamically authenticated administrators (e.g. system or policy level) are not blocked from administrative tools due to the presence of a minimal or read-only startup service account.
 
 ### Dynamic & OIDC Call-Time Authorization Gate (ACC-3 & OA-8)
 
@@ -68,13 +74,16 @@ While static service-account tool registration filters available tools at startu
 1. **Stdio Transport**: Tool execution evaluates `current_request_privilege.get()`.
 2. **HTTP/SSE Transport (`OA-8`)**:
    - Because Starlette/AnyIO SSE executes `mcp_server.run()` in a long-lived task that captures static connection-time context, tool execution dynamically resolves live context from `get_sse_session_context(connection_id)`.
+   - **Fail-Closed Privilege Invariant**: If tool invocation occurs over HTTP/SSE and `effective_privilege` cannot be resolved (or is `None`), the request is immediately rejected with `AUTHORIZATION_DENIED`. It must never fail open.
    - **Token Expiration Gate**: Prior to privilege checks, the gate verifies `time.time() <= session_ctx.active_exp`. If expired, execution fails closed with `AUTHENTICATION_REQUIRED` (`code: -32001`).
    - **Dynamic Scope Enforcement**: The gate verifies `_privilege_satisfies(session_ctx.active_privilege, tool_privilege)`. If the caller's active POST token does not possess the required privilege tier, execution fails closed with `AUTHORIZATION_DENIED` (`code: -32001`).
-   - This eliminates in-stream privilege retention across scope downgrades or token expirations on open streams.
+   - **Harmonized Hierarchy**: Privilege satisfaction rules across `http_server.py` and `mcp_factory.py` are strictly aligned: `system` satisfies all tiers, while `policy` and `storage` are orthogonal functional tiers that both satisfy `any`.
 
-### Privilege Annotation on Command Classes (ACC-3)
+### Privilege Annotation and Read-Only Classification (ACC-1 & ACC-3)
 
-Every concrete command class overrides `required_privilege`. The property is injected between `name` and `description` in each class:
+Every concrete command class overrides `required_privilege`. In addition, to prevent unsafe tool classification, tool safety is determined by an explicit `is_read_only` boolean property on `BaseCommand`:
+* Relying on name substring matching (e.g. `"info" in self.name`) is prohibited, as mutating tools such as `update_*_info` would otherwise be incorrectly exposed in read-only mode (`--mode read-only`).
+* Tools default to `is_read_only = False` on `BaseCommand`, and query/read-only command classes explicitly declare `is_read_only = True`.
 
 ```mermaid
 classDiagram

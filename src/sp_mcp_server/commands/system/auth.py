@@ -6,13 +6,21 @@ Provides the authenticate_session MCP tool for interactive LLM chat clients.
 
 from __future__ import annotations
 import json
-from typing import Any, Dict, Optional, Set
+import time
+from typing import Any, Dict, Optional, Set, List
+from threading import RLock
 import logging
 
 from ..base import BaseCommand
 from ...session import global_session_manager
 
 logger = logging.getLogger(__name__)
+
+# Sliding rate-limiter for failed authenticate_session attempts (brute-force mitigation)
+_AUTH_FAILURES: Dict[str, List[float]] = {}
+_AUTH_RATE_LOCK = RLock()
+_MAX_FAILURES_PER_WINDOW = 5
+_RATE_WINDOW_SECONDS = 60.0
 
 
 def _parse_privileges(stdout: str) -> Set[str]:
@@ -117,6 +125,23 @@ class AuthenticateSession(BaseCommand):
                 "error": "Both 'username' and 'password' parameters are required.",
             }, indent=2)
 
+        # Rate limiting check per username
+        now = time.monotonic()
+        with _AUTH_RATE_LOCK:
+            failures = _AUTH_FAILURES.get(username, [])
+            # Prune failures older than rate window
+            failures = [t for t in failures if now - t < _RATE_WINDOW_SECONDS]
+            _AUTH_FAILURES[username] = failures
+            if len(failures) >= _MAX_FAILURES_PER_WINDOW:
+                logger.warning(
+                    "SECURITY: Rate limit exceeded for authentication attempts on user='%s'",
+                    username,
+                )
+                return json.dumps({
+                    "success": False,
+                    "error": "Too many failed authentication attempts. Please wait before retrying.",
+                }, indent=2)
+
         # Zero-trace credential verification via execute_silent
         # Command 1: lightweight check against SP server
         stdout, stderr, ret_code = self.cli.execute_silent(
@@ -126,6 +151,8 @@ class AuthenticateSession(BaseCommand):
         )
 
         if ret_code != 0:
+            with _AUTH_RATE_LOCK:
+                _AUTH_FAILURES.setdefault(username, []).append(time.monotonic())
             logger.warning(
                 "Dynamic authentication failed for user='%s' (SP returned code %d)",
                 username,
@@ -137,6 +164,10 @@ class AuthenticateSession(BaseCommand):
                 "returncode": ret_code,
                 "details": (stderr or stdout or "Access denied").strip(),
             }, indent=2)
+
+        # Successful auth: clear failure record
+        with _AUTH_RATE_LOCK:
+            _AUTH_FAILURES.pop(username, None)
 
         # Command 2: query admin authority level to establish privilege bounds
         priv_out, _, _ = self.cli.execute_silent(
@@ -248,7 +279,7 @@ class LogoutSession(BaseCommand):
                 "message": f"Session '{sid[:8]}...' not found or already expired.",
             }, indent=2)
 
-        if lease.oidc_subject and caller_sub and lease.oidc_subject != caller_sub:
+        if lease.oidc_subject and lease.oidc_subject != caller_sub:
             logger.warning(
                 "SECURITY: Cross-client logout attempt! Caller '%s' tried to revoke session owned by '%s'.",
                 caller_sub,
@@ -266,11 +297,6 @@ class LogoutSession(BaseCommand):
                 conn_id,
                 lease.connection_id,
             )
-            return json.dumps({
-                "success": False,
-                "error_type": "AUTHORIZATION_DENIED",
-                "message": "Cannot revoke a session belonging to another connection.",
-            }, indent=2)
             return json.dumps({
                 "success": False,
                 "error_type": "AUTHORIZATION_DENIED",

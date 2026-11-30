@@ -52,9 +52,10 @@ flowchart TD
 
 ### 3.1 Ephemeral Session Lease Record
 
-The `SessionLease` dataclass (in [`session.py`](../../src/sp_mcp_server/session.py)) includes `password` for delegated command execution, `target_server` for server binding, and `oidc_subject` / `connection_id` for multi-client transport isolation:
+The `SessionLease` dataclass (in [`session.py`](../../src/sp_mcp_server/session.py)) includes `password` for delegated command execution, `target_server` for server binding, and `oidc_subject` / `connection_id` for multi-client transport isolation. Inactivity calculations use monotonic time to eliminate clock drift vulnerabilities:
 
 ```python
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional, Set
@@ -67,24 +68,27 @@ class SessionLease:
     oidc_subject: Optional[str] = None     # OIDC 'sub' claim of the creator (DAUTH-10)
     connection_id: Optional[str] = None    # SSE connection / transport stream ID (DAUTH-10)
     transport_mode: str = "stdio"          # 'stdio' or 'http' (DAUTH-10)
-    password: Optional[str] = None          # Retained for delegated execution; see AUD-02 / AUD-08
+    password: Optional[str] = None         # Retained for delegated execution; see AUD-02 / AUD-08
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     last_accessed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at_mono: float = field(default_factory=time.monotonic)
+    last_accessed_at_mono: float = field(default_factory=time.monotonic)
     ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS
-    target_server: Optional[str] = None     # Enforced in mcp_factory._check_session_target_server() — DAUTH-7
+    target_server: Optional[str] = None    # Enforced in mcp_factory._check_session_target_server() — DAUTH-7
 
     def is_expired(self) -> bool:
-        """Check inactivity TTL and absolute MAX_SESSION_TTL_SECONDS."""
-        now = datetime.now(timezone.utc)
-        inactive_seconds = (now - self.last_accessed_at).total_seconds()
-        total_seconds = (now - self.created_at).total_seconds()
+        """Check inactivity TTL and absolute MAX_SESSION_TTL_SECONDS using monotonic clock."""
+        now_mono = time.monotonic()
+        inactive_seconds = now_mono - self.last_accessed_at_mono
+        total_seconds = now_mono - self.created_at_mono
         return inactive_seconds > self.ttl_seconds or total_seconds > MAX_SESSION_TTL_SECONDS
 
     def touch(self) -> None:
         self.last_accessed_at = datetime.now(timezone.utc)
+        self.last_accessed_at_mono = time.monotonic()
 ```
 
-> **AUD-08 (closed):** `password` is zeroed (`None`) on every removal path — `revoke_session()`, expiry in `get_session()`, `cleanup_expired()`, and `clear()`. The `logout_session` tool triggers `revoke_session()` for user-initiated revocation.
+> **AUD-08 / Memory Lifecycle Note:** `password` is dereferenced (`None`) on every removal path — `revoke_session()`, expiry in `get_session()`, `cleanup_expired()`, and `clear()`. Note that because Python strings are immutable, setting `password = None` clears references in the lease dictionary but cannot perform in-place C-level memory zeroization.
 
 ### 3.2 Standard Challenge Response Payload
 
@@ -231,23 +235,34 @@ In `src/sp_mcp_server/session.py`, `get_session_id_for_connection()` traverses a
 ### 4.5 SSE Stream Ownership Verification in `http_server.py` (DAUTH-11)
 
 In `src/sp_mcp_server/http_server.py`, the ASGI application maintains a thread-safe registry `_sse_stream_owners: dict[str, str]` protected by `RLock`.
-1. When `/mcp/sse` establishes an SSE connection, `record_stream_owner(conn_id, caller_sub)` registers the mapping.
-2. The POST message route is wrapped in `guarded_post_messages`. The guard extracts `session_id` from the URL query string, queries the registry, and compares the registered owner's OIDC `sub` against `scope["state"]["mcp_subject"]`.
-3. Caller mismatch immediately returns **HTTP 403 Forbidden** with JSON-RPC error `-32001`, blocking unauthenticated command execution across foreign streams.
+1. **Deterministic Stream ID Extraction**: When `/mcp/sse` establishes an SSE connection, the stream identifier is obtained directly from the transport event rather than snapshotting mutable SDK dictionaries across an `await` boundary.
+2. **Ownership Registration**: `record_stream_owner(conn_id, caller_sub)` registers the mapping. If `conn_id` is already registered, the registry rejects overwriting an existing owner.
+3. **Fail-Closed Ingress Guard**: The POST message route is wrapped in `guarded_post_messages`. The guard extracts `session_id` from the URL query string, normalizes it, and queries the registry:
+   * If `session_id` is missing or empty $\rightarrow$ immediate **HTTP 400 Bad Request**.
+   * If `session_id` is not registered in `_sse_stream_owners` $\rightarrow$ immediate **HTTP 403 Forbidden** (fail-closed; never forwards unowned streams).
+   * If the registered owner's OIDC `sub` does not match `scope["state"]["mcp_subject"]` $\rightarrow$ immediate **HTTP 403 Forbidden** with JSON-RPC error `-32001`.
+   * Only requests meeting all criteria are passed to `sse_transport.handle_post_message()`.
 
 ---
 
 ## 5. Security & Operational Hardening
 
-1. **Sliding Window Inactivity Timeout**:
+1. **Sliding Window Inactivity Timeout & Monotonic Clock**:
    * Default timeout: **15 minutes** (`SP_MCP_SESSION_TTL=900`); absolute max **60 minutes** (`SP_MCP_SESSION_MAX_TTL=3600`).
-   * Cleanup is opportunistic — triggered during `create_session()` and explicit `cleanup_expired()` calls; operators of long-lived processes should schedule periodic cleanup or rely on `SP_MCP_SESSION_MAX_TTL` to bound lease lifetimes.
+   * Evaluated using `time.monotonic()` to protect against system clock changes and NTP stepping.
+   * Cleanup is opportunistic during `create_session()` and supplemented by a periodic background sweep task.
 
-2. **Credential Lifecycle (AUD-08)**:
-   * `SessionLease.password` is set to `None` on every removal path: `revoke_session()`, expiry in `get_session()`, `cleanup_expired()`, and `clear()` at shutdown.
-   * The `logout_session` tool calls `revoke_session()`, clears `current_session_id` / `current_audit_user`, and returns a JSON confirmation.
+2. **Credential Lifecycle & Cleanup (AUD-08 / DAUTH-10)**:
+   * `SessionLease.password` is dereferenced and set to `None` on every removal path: `revoke_session()`, expiry in `get_session()`, `cleanup_expired()`, and `clear()` at shutdown.
+   * `current_execution_credentials` is set to `(username, password)` strictly during tool dispatch and is reset to `None` (never truthy `(None, None)`) in a guaranteed `finally` block in `mcp_factory.py`.
 
-3. **Target-Server Binding (DAUTH-7)**:
+3. **Subprocess Credential Protection (CRED-2)**:
+   * In delegated execution mode, passwords must not be exposed on the process command line (`-PA=`). Commands are delivered via `stdin` or temporary permission-restricted `0600` macro files.
+
+4. **Dynamic Tool Registration Invariant (ACC-2)**:
+   * In dynamic authentication mode (`SP_MCP_AUTH_MODE == "dynamic"`), startup privilege filtering based on service accounts is bypassed. All tools are registered so that dynamically authenticated administrators can invoke tools matching their authenticated privilege tier.
+
+5. **Target-Server Binding (DAUTH-7)**:
    * `_check_session_target_server(session, config)` in `mcp_factory.py` returns an error string if `session.target_server` is set and does not match `config.server_address`.
    * Single-server deployments (no `target_server` on the lease) skip the check — fully backward-compatible.
 

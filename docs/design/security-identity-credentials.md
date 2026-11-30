@@ -29,15 +29,13 @@ The implementation adds five tiered service-account credentials, password-stash 
 
 ```mermaid
 flowchart TD
-    A[Tool invocation] --> B{privilege tier\nrequired?}
-    B --> C[credential_for tier]
-    C --> D{exact tier\nconfigured?}
-    D -- yes --> E[return ModuleCredential]
-    D -- no --> F{narrower tier\navailable?}
-    F -- yes --> G[return narrowest\nmatching cred]
-    F -- no --> H{legacy admin_id\nconfigured?}
-    H -- yes --> I[return legacy cred\nwarns: migrate]
-    H -- no --> J[return None\ncommand fails safely]
+    A[Tool invocation requires tier] --> B{Exact tier configured?}
+    B -- yes --> C[Return exact ModuleCredential]
+    B -- no --> D{Broader tier available\nthat satisfies requirement?}
+    D -- yes --> E[Return narrowest satisfying credential\ne.g. policy satisfies storage if storage unset]
+    D -- no --> F{Legacy admin_id\nconfigured?}
+    F -- yes --> G[Return legacy cred\nwarns: migrate]
+    F -- no --> H[Return None\ncommand fails closed safely]
 ```
 
 IBM Storage Protect defines five privilege classes. The MCP server maps each to a dedicated service account:
@@ -56,7 +54,14 @@ The privilege tier hierarchy, from narrowest to broadest:
 any  <  operator  <  storage  <  policy  <  system
 ```
 
-`credential_for(tier)` walks from the requested tier down to `any` and returns the first configured credential. This means a deployment that only configures `SP_ADMIN_ID_SYSTEM` can still serve all tools using that single system credential, while a deployment that configures all five tiers uses the narrowest one that satisfies each tool's requirement.
+`credential_for(tier)` walks from the requested tier **upwards** to `system` and returns the first configured credential that satisfies the requirement:
+* A tool requiring `any` can be satisfied by `any`, `operator`, `storage`, `policy`, or `system` (narrowest match preferred).
+* A tool requiring `storage` can be satisfied by `storage`, `policy`, or `system`.
+* A tool requiring `system` can **only** be satisfied by `system`.
+
+This ensures that a single `SP_ADMIN_ID_SYSTEM` configuration satisfies all tools, while a full 5-tier configuration adheres strictly to least-privilege principles without allowing lower-privileged credentials to be returned for high-privilege operations.
+
+Additionally, `mcp_factory.py` binds each tool instance to a `DsmAdmcWrapper` configured with the tool's specific `required_privilege`, rather than using a single global system wrapper for all tools.
 
 ### Startup Sequence with Credential and Permission Checks (CRED-1, CRED-3)
 
@@ -88,9 +93,9 @@ sequenceDiagram
     Factory-->>Main: MCP server ready
 ```
 
-### Password Stash Mode (CRED-2)
+### Password Stash Mode & Delegated Subprocess Safety (CRED-2)
 
-With `SP_MCP_USE_PASSWORD_STASH=1`, the `-PA=` argument is **omitted** from the `dsmadmc` subprocess call. IBM SP reads the password from the encrypted stash (stored under `~/.tsm/`) that was populated when `PASSWORDACCESS GENERATE` was active in `dsm.sys`.
+With `SP_MCP_USE_PASSWORD_STASH=1`, the `-PA=` argument is **omitted** from the `dsmadmc` subprocess call for service accounts. IBM SP reads the password from the encrypted stash (stored under `~/.tsm/`) that was populated when `PASSWORDACCESS GENERATE` was active in `dsm.sys`.
 
 ```mermaid
 sequenceDiagram
@@ -108,23 +113,20 @@ sequenceDiagram
     dsmadmc-->>MCP: stdout / returncode
 ```
 
-```mermaid
-sequenceDiagram
-    participant MCP as MCP Server
-    participant dsmadmc
-
-    Note over MCP,dsmadmc: Legacy mode (SP_MCP_USE_PASSWORD_STASH=0)
-    MCP->>dsmadmc: dsmadmc -ID=mcp-svc-system -PA=<password> QUERY STATUS
-    Note over dsmadmc: ⚠ Password visible in /proc/<pid>/cmdline\nLog CRED-2 debug warning emitted
-```
+**Delegated Dynamic Authentication Subprocess Protection:**
+In dynamic authentication mode (Model B), ephemeral administrative credentials cannot use the static `dsm.sys` stash. Passing delegated passwords via `-PA=` on the CLI would expose them via `/proc/<pid>/cmdline`. To eliminate this exposure:
+1. Commands are delivered to `dsmadmc` via standard input (`stdin`), or
+2. Commands are executed via temporary macro files (`dsmadmc -MACRO=<file>`) provisioned with restrictive `0600` permissions in a private directory and wiped immediately upon execution completion.
 
 ### `secure_startup()` — Atomic Startup Guard (CRED-3 / RG-2)
 
-`config.py` exports `secure_startup(env_path)` which combines `check_env_file_permissions()` and `load_dotenv()` in a single call. The primary entry point and a subset of domain entry points use it, but legacy `main*.py` entry points still use the separate two-call pattern. Source remediation must normalize the supported entry-point set before this control is described as universal.
+`config.py` exports `secure_startup(env_path)` which combines `check_env_file_permissions()` and `load_dotenv()` in a single call. 
+
+To eliminate import-time side effects, `secure_startup()` must be invoked explicitly inside the synchronous application entry points (e.g. `main_sync()`), rather than being executed at top-level module import.
 
 ```mermaid
 flowchart LR
-    A[import main_*.py] --> B[secure_startup]
+    A[main_sync entry point] --> B[secure_startup]
     B --> C[check_env_file_permissions]
     C --> D{insecure .env?}
     D -- yes --> E[sys.exit 1]
@@ -132,10 +134,11 @@ flowchart LR
     F --> G[continue to create_mcp_server]
 ```
 
-The check is performed **three** times in total (defence in depth):
-1. `secure_startup()` in each `main_*.py` — before any env var is read
-2. `check_env_file_permissions()` in `main.py` (via `secure_startup()`) — primary entry point
-3. `_load_env_permission_check()` inside `load_config()` — guard for any path that calls config directly
+**CRED-3 Verification Controls:**
+1. **Permission Check**: Verifies that `.env` is not readable or writable by group or others (`0600` required).
+2. **UID Ownership**: On POSIX systems, asserts that the file owner matches the process UID (`st_uid == os.getuid()`).
+3. **Symlink Rejection**: Evaluates file status using `os.lstat()` to reject planted symbolic links.
+4. **Dependency Assurance**: Emits a warning if `python-dotenv` is absent, preventing silent failures.
 
 ### Password-Bearing Command Silent Execution (RG-3)
 

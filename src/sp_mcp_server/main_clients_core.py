@@ -6,9 +6,6 @@ from .mcp_factory import create_mcp_server, run_server
 from .server_groups import ISP_CLIENTS_CORE
 
 # CRED-3 / RG-2: permission check + dotenv in one atomic call
-secure_startup()
-
-
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mcp-server-clients-core")
 
@@ -16,8 +13,16 @@ async def main():
     server = create_mcp_server("mcp-server-clients-core", ISP_CLIENTS_CORE)
     await run_server(server)
 
-if __name__ == "__main__":
+def main_sync():
+    """Synchronous entry point for console scripts."""
+    secure_startup()
     try:
-        asyncio.run(main())
+        sys.exit(asyncio.run(main()) or 0)
     except KeyboardInterrupt:
-        pass
+        sys.exit(0)
+    except Exception as e:
+        logger.exception("Server failed: %s", e)
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main_sync()

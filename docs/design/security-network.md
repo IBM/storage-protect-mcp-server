@@ -374,6 +374,15 @@ ssh-keyscan -H your-sp-server >> ~/.ssh/known_hosts
 
 ---
 
+## NET-4 — HTTP Transport Ingress & Loopback Isolation
+
+When the server runs with the optional HTTP/SSE transport (`--transport http`), network-layer protections enforce transport encryption and interface isolation:
+
+1. **Mandatory TLS**: Production HTTP deployments require valid TLS certificates (`SP_TLS_CERT` and `SP_TLS_KEY`).
+2. **Plaintext Loopback Isolation**: When running without TLS under the test escape hatch (`SP_MCP_ALLOW_HTTP_PLAINTEXT=1`), the server must bind strictly to the loopback interface (`127.0.0.1`, `::1`, or `localhost`), configurable via `SP_MCP_HOST`. The server will refuse startup if configured to bind to wildcard (`0.0.0.0`) or non-loopback interfaces in plaintext mode, preventing unencrypted administrative traffic from being exposed on the local network.
+
+---
+
 ## Related Documents
 
 - Architecture overview: [`docs/architecture/architecture.md`](../architecture/architecture.md)

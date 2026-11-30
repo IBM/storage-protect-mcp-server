@@ -355,3 +355,25 @@ class TestOAuth2SSESessionBinding:
         assert current_audit_user.get() is None
         assert current_request_privilege.get() is None
         assert current_connection_id.get() is None
+
+    @allure.story("Starlette 1.0 Lifespan Lifecycle")
+    @allure.title("TC-OA8-06: Starlette lifespan starts and terminates periodic session cleanup")
+    @allure.severity(allure.severity_level.NORMAL)
+    def test_http_app_lifespan_lifecycle(self):
+        """
+        Verify that TestClient(app) entered as a context manager triggers app_lifespan,
+        spawns app.state._cleanup_task on startup, and cancels it on shutdown.
+        """
+        mock_server = MagicMock()
+        app = create_http_app(mock_server, "https://login.example.com", "test-aud")
+
+        with TestClient(app) as client:
+            resp = client.get("/health")
+            assert resp.status_code == 200
+            assert resp.json() == {"status": "ok"}
+            assert hasattr(app.state, "_cleanup_task")
+            assert not app.state._cleanup_task.cancelled()
+
+        # After exiting context, cleanup_task must be cancelled and terminated
+        assert app.state._cleanup_task.cancelled()
+

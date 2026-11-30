@@ -5,12 +5,20 @@ from .mcp_factory import create_mcp_server, run_server
 from .server_groups import ISP_OPS_RULES
 
 # ── CRED-3 / RG-2: permission check and dotenv loading ───────────────────────
-secure_startup()
-
-
 def main():
     server = create_mcp_server("isp-retention", ISP_OPS_RULES)
     asyncio.run(run_server(server))
 
+def main_sync():
+    """Synchronous entry point for console scripts."""
+    secure_startup()
+    try:
+        sys.exit(asyncio.run(main()) or 0)
+    except KeyboardInterrupt:
+        sys.exit(0)
+    except Exception as e:
+        logger.exception("Server failed: %s", e)
+        sys.exit(1)
+
 if __name__ == "__main__":
-    main()
+    main_sync()

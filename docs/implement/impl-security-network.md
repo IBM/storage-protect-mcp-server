@@ -415,3 +415,37 @@ SP_MCP_ENV=test SP_MCP_SKIP_SECURITY_CHECKS=1 python3 -m sp_mcp_server.main
 
 [`tests/test_sec_startup.py::TestProductionGuard`](../../tests/test_sec_startup.py)
 
+---
+
+## NET-4 — Plaintext HTTP Loopback Isolation
+
+### What to change
+
+**File**: [`src/sp_mcp_server/main.py`](../../src/sp_mcp_server/main.py)
+
+When `--transport http` is used with `SP_MCP_ALLOW_HTTP_PLAINTEXT=1`, prevent binding to wildcard `0.0.0.0` or external network interfaces:
+
+```python
+# src/sp_mcp_server/main.py
+
+bind_host = os.environ.get("SP_MCP_HOST", "127.0.0.1" if not (tls_key and tls_cert) else "0.0.0.0")
+
+if not (tls_key and tls_cert):
+    if bind_host not in ("127.0.0.1", "::1", "localhost"):
+        logger.error(
+            "SECURITY [NET-4]: Plaintext HTTP is strictly restricted to loopback (127.0.0.1). "
+            "Refusing to bind to '%s'. Configure TLS certificates or bind to localhost.",
+            bind_host,
+        )
+        sys.exit(1)
+
+uvicorn_config = uvicorn.Config(
+    app,
+    host=bind_host,
+    port=args.port,
+    ssl_keyfile=tls_key,
+    ssl_certfile=tls_cert,
+    log_level="info",
+)
+```
+

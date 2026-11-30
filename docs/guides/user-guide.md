@@ -34,7 +34,10 @@ The MCP server supports two authentication operational models:
    The server connects to IBM SP using pre-configured service accounts stored in `.env` (0600), system keyring, or password stash (`dsm.sys PASSWORDACCESS GENERATE`). Ideal for automated pipelines, background daemons, and dedicated single-tenant bots.
 
 2. **Dynamic Challenge-Response (`SP_MCP_AUTH_MODE=dynamic`)**:
-   Interactive chat users (e.g. Claude Desktop) are challenged for administrator credentials when invoking their first tool. The MCP server verifies credentials using zero-trace silent execution (`dsmadmc execute_silent`), issues an ephemeral sliding-window session lease (default: 15 minutes), and binds the user's verified identity into forensic audit logs.
+   Interactive chat users (e.g. Claude Desktop) are challenged for administrator credentials when invoking their first tool. The MCP server verifies credentials using zero-trace silent execution (`dsmadmc execute_silent`), issues an ephemeral sliding-window session lease (default: 15 minutes, evaluated via monotonic clock), and binds the user's verified identity into forensic audit logs. In dynamic mode, all tools are registered at startup, and tool privileges are enforced at call time based on the active user lease.
+
+> **Security Advisory for Interactive AI Chats:**
+> When using Dynamic Challenge-Response, credentials provided in chat conversations pass through the AI model's context window. Use short-lived session leases, log out when finished via `logout_session`, and avoid using enterprise master passwords in interactive chat windows.
 
 ### Privilege Tiers and Tool Access
 

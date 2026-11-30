@@ -211,26 +211,25 @@ class OIDCBearerMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app, issuer: str, audience: str):
         super().__init__(app)
-        self.issuer   = issuer.rstrip("/")
+        self.raw_issuer = issuer
         self.audience = audience
-        self._jwks_uri: Optional[str] = None
-        self._jwks: Optional[dict]    = None
+        self._jwks_client: Optional[jwt.PyJWKClient] = None
+        self._init_lock = asyncio.Lock()
 
-    async def _get_jwks(self) -> dict:
-        """Fetch and cache the OIDC JWKS (JSON Web Key Set)."""
-        if self._jwks is not None:
-            return self._jwks
-
-        discovery_url = f"{self.issuer}/.well-known/openid-configuration"
-        async with httpx.AsyncClient() as client:
-            disc = await client.get(discovery_url, timeout=10)
-            disc.raise_for_status()
-            self._jwks_uri = disc.json()["jwks_uri"]
-
-            jwks = await client.get(self._jwks_uri, timeout=10)
-            jwks.raise_for_status()
-            self._jwks = jwks.json()
-        return self._jwks
+    async def _get_jwks_client(self) -> jwt.PyJWKClient:
+        """Fetch OIDC discovery doc and initialize a cached PyJWKClient once."""
+        if self._jwks_client is not None:
+            return self._jwks_client
+        async with self._init_lock:
+            if self._jwks_client is None:
+                discovery_url = f"{self.raw_issuer.rstrip('/')}/.well-known/openid-configuration"
+                async with httpx.AsyncClient() as client:
+                    disc = await client.get(discovery_url, timeout=10)
+                    disc.raise_for_status()
+                    jwks_uri = disc.json()["jwks_uri"]
+                import jwt
+                self._jwks_client = jwt.PyJWKClient(jwks_uri, cache_keys=True, max_cached_keys=16)
+        return self._jwks_client
 
     async def dispatch(self, request: Request, call_next):
         # Skip health-check endpoint
@@ -247,28 +246,33 @@ class OIDCBearerMiddleware(BaseHTTPMiddleware):
 
         token = auth_header[len("Bearer "):]
         try:
-            import jwt  # pyjwt
-            jwks = await self._get_jwks()
-            jwks_client = jwt.PyJWKClient(self._jwks_uri)
-            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            import jwt  # requires PyJWT[crypto]>=2.8.0
+            jwks_client = await self._get_jwks_client()
+            # Non-blocking key fetch via thread pool
+            signing_key = await asyncio.to_thread(jwks_client.get_signing_key_from_jwt, token)
 
+            # Accept issuer with or without trailing slash
+            valid_issuers = {self.raw_issuer, self.raw_issuer.rstrip("/"), self.raw_issuer.rstrip("/") + "/"}
             payload = jwt.decode(
                 token,
                 signing_key.key,
                 algorithms=["RS256", "ES256"],
                 audience=self.audience,
-                issuer=self.issuer,
-                options={"require": ["exp", "iat", "sub", "scope"]}
+                options={"require": ["exp", "iat", "sub"], "verify_iss": False}
             )
+            if payload.get("iss") not in valid_issuers:
+                raise jwt.InvalidIssuerError(f"Invalid issuer: {payload.get('iss')}")
+
         except Exception as exc:
             logger.warning("INT-2: Token validation failed: %s", exc)
             return JSONResponse(
-                {"error": "invalid_token", "message": str(exc)},
+                {"error": "invalid_token", "message": "Authentication failed: invalid or expired token."},
                 status_code=401
             )
 
-        # Resolve privilege from token scopes
-        scopes = payload.get("scope", "").split()
+        # Resolve privilege from token scopes (support string, list, and Azure AD 'scp')
+        raw_scope = payload.get("scope") or payload.get("scp") or []
+        scopes = raw_scope if isinstance(raw_scope, list) else str(raw_scope).split()
         privilege = "any"
         for scope in scopes:
             tier = SCOPE_PRIVILEGE_MAP.get(scope)
@@ -279,6 +283,7 @@ class OIDCBearerMiddleware(BaseHTTPMiddleware):
         request.state.mcp_subject   = payload.get("sub", "unknown")
         request.state.mcp_exp       = float(payload.get("exp", 0.0))
         # OA-8: Populate ASGI-standard scope["user"] for native SDK session owner compatibility
+        scope = request.scope
         scope["user"] = {
             "sub": request.state.mcp_subject,
             "privilege": privilege,

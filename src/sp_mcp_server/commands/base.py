@@ -1,3 +1,4 @@
+import re
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
@@ -10,6 +11,34 @@ from ..cli_wrapper import DsmAdmcWrapper
 # 'policy'   — requires SP Policy privilege class
 # 'system'   — requires SP System privilege class (highest)
 PRIVILEGE_TIERS = ("any", "operator", "storage", "policy", "system")
+
+# Allowlist pattern for Storage Protect entity names (nodes, domains, admins, schedules, scripts, devclasses, pools, etc.)
+# Maximum 64 characters, letters, digits, underscore, dot, hyphen.
+_SP_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+
+
+def validate_sp_identifier(name: str, field_name: str = "identifier") -> None:
+    """SEC-INJECT: Validate that an SP entity identifier matches allowlist pattern.
+    
+    Raises ValueError if invalid, preventing parameter/command injection.
+    """
+    if not name or not isinstance(name, str):
+        raise ValueError(f"Invalid {field_name}: value must be a non-empty string.")
+    cleaned = name.strip()
+    if not _SP_IDENTIFIER_PATTERN.match(cleaned):
+        raise ValueError(
+            f"Invalid {field_name} '{name}': identifiers may only contain alphanumeric characters, "
+            f"underscores, dots, and hyphens (up to 64 characters)."
+        )
+
+
+def sanitize_sp_description(description: str, max_len: int = 250) -> str:
+    """Sanitize description strings by stripping double quotes and control characters."""
+    if not description or not isinstance(description, str):
+        return ""
+    # Strip quotes and control characters
+    cleaned = re.sub(r'[\r\n\t"\']+', ' ', description).strip()
+    return cleaned[:max_len]
 
 
 class BaseCommand(ABC):
@@ -53,22 +82,19 @@ class BaseCommand(ABC):
         return "any"
 
     @property
-    def tool_type(self) -> str:
-        """Infers read-only vs destructive from name. Legacy — prefer required_privilege."""
-        if self.name.lower().startswith("query") or "info" in self.name.lower():
-            return "read-only"
-        return "destructive"
+    def timeout_seconds(self) -> int:
+        """Maximum execution duration for this command (seconds). Default: 30."""
+        return 30
 
-    def _parse_comma_delimited(self, stdout: str) -> List[Dict[str, str]]:
-        """Helper to parse dsmadmc -comma output."""
-        lines = stdout.strip().splitlines()
-        results = []
-        if not lines:
-            return results
-        for line in lines:
-            if not line.strip():
-                continue
-        return []
+    @property
+    def is_read_only(self) -> bool:
+        """Whether this tool performs strictly read-only operations."""
+        return self.required_privilege == "any" or self.name.lower().startswith("query") or "info" in self.name.lower()
+
+    @property
+    def tool_type(self) -> str:
+        """Infers read-only vs destructive. Legacy — prefer required_privilege."""
+        return "read-only" if self.is_read_only else "destructive"
 
     def _format_command_error(self, prefix: str, stdout: str, stderr: str) -> str:
         """Return comprehensive error text from both stdout and stderr."""
@@ -84,7 +110,10 @@ class BaseCommand(ABC):
 
     def _execute_simple_query(self, query_cmd: str) -> str:
         """Common pattern: run a simple query and return stdout or error."""
-        stdout, stderr, code = self.cli.execute(query_cmd)
+        try:
+            stdout, stderr, code = self.cli.execute(query_cmd, timeout=self.timeout_seconds)
+        except TypeError:
+            stdout, stderr, code = self.cli.execute(query_cmd)
         if code != 0:
             return self._format_command_error("Error executing command:", stdout, stderr)
         return stdout
@@ -97,7 +126,10 @@ class BaseCommand(ABC):
         The command is forwarded to execute_silent() which suppresses
         all log output of the command string itself.
         """
-        stdout, stderr, code = self.cli.execute_silent(query_cmd)
+        try:
+            stdout, stderr, code = self.cli.execute_silent(query_cmd, timeout=self.timeout_seconds)
+        except TypeError:
+            stdout, stderr, code = self.cli.execute_silent(query_cmd)
         if code != 0:
             return self._format_command_error("Error executing command:", stdout, stderr)
         return stdout

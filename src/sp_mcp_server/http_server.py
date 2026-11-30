@@ -21,12 +21,20 @@ References:
 
 import os
 import time
+import uuid
+import asyncio
 import logging
 from dataclasses import dataclass
 from threading import RLock
-from typing import Optional
+from typing import Optional, Set
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_sid(sid: str) -> str:
+    """Normalize session/stream identifier by stripping dashes and whitespace."""
+    return str(sid).strip().replace("-", "").lower()
+
 
 # ── Stream Ownership & Session Context Registry (DAUTH-11 & OA-8) ────────────
 @dataclass
@@ -52,14 +60,29 @@ def record_stream_owner(
     privilege: str = "any",
     exp: float = 0.0,
     auth_model: str = "oidc",
-) -> None:
-    """DAUTH-11 & OA-8: Register the authenticated OIDC subject and initial session context for an active SSE stream."""
+) -> bool:
+    """DAUTH-11 & OA-8: Register the authenticated OIDC subject and initial session context for an active SSE stream.
+    
+    Refuses to overwrite an existing owner mapping for the stream if it belongs to a different subject.
+    """
     with _sse_owners_lock:
-        sid_str = str(session_id).strip()
+        raw_sid = str(session_id).strip()
+        norm_sid = _normalize_sid(raw_sid)
+        
+        # Guard against reassignment/hijacking
+        existing_owner = _sse_stream_owners.get(raw_sid) or _sse_stream_owners.get(norm_sid)
+        if existing_owner is not None and existing_owner != oidc_subject:
+            logger.warning(
+                "SECURITY: Attempted reassignment of stream %s (owner %s) to %s rejected.",
+                raw_sid,
+                existing_owner,
+                oidc_subject,
+            )
+            return False
+
         now = time.time()
-        _sse_stream_owners[sid_str] = oidc_subject
         ctx = SSESessionContext(
-            stream_id=sid_str,
+            stream_id=raw_sid,
             owner_sub=oidc_subject,
             active_privilege=privilege,
             active_exp=exp,
@@ -67,11 +90,11 @@ def record_stream_owner(
             created_at=now,
             last_post_at=now,
         )
-        _sse_session_contexts[sid_str] = ctx
-        sid_clean = sid_str.replace("-", "")
-        if sid_clean != sid_str:
-            _sse_stream_owners[sid_clean] = oidc_subject
-            _sse_session_contexts[sid_clean] = ctx
+        _sse_stream_owners[raw_sid] = oidc_subject
+        _sse_stream_owners[norm_sid] = oidc_subject
+        _sse_session_contexts[raw_sid] = ctx
+        _sse_session_contexts[norm_sid] = ctx
+        return True
 
 
 def register_sse_session_context(
@@ -94,15 +117,9 @@ def update_sse_session_context(
 ) -> Optional[SSESessionContext]:
     """OA-8: Dynamically update active privilege and expiration for an active SSE stream from incoming POST claims."""
     with _sse_owners_lock:
-        sid_str = str(stream_id).strip()
-        ctx = _sse_session_contexts.get(sid_str) or _sse_session_contexts.get(sid_str.replace("-", ""))
-        if not ctx and len(sid_str.replace("-", "")) == 32:
-            try:
-                import uuid
-                u_str = str(uuid.UUID(hex=sid_str.replace("-", "")))
-                ctx = _sse_session_contexts.get(u_str)
-            except Exception:
-                pass
+        raw_sid = str(stream_id).strip()
+        norm_sid = _normalize_sid(raw_sid)
+        ctx = _sse_session_contexts.get(raw_sid) or _sse_session_contexts.get(norm_sid)
         if ctx:
             ctx.active_privilege = privilege
             ctx.active_exp = exp
@@ -114,60 +131,28 @@ def update_sse_session_context(
 def get_sse_session_context(session_id: str) -> Optional[SSESessionContext]:
     """OA-8: Retrieve live authorization context for an active SSE stream."""
     with _sse_owners_lock:
-        sid_str = str(session_id).strip()
-        if sid_str in _sse_session_contexts:
-            return _sse_session_contexts[sid_str]
-        sid_clean = sid_str.replace("-", "")
-        if sid_clean in _sse_session_contexts:
-            return _sse_session_contexts[sid_clean]
-        if len(sid_clean) == 32:
-            try:
-                import uuid
-                u_str = str(uuid.UUID(hex=sid_clean))
-                if u_str in _sse_session_contexts:
-                    return _sse_session_contexts[u_str]
-            except Exception:
-                pass
-        return None
+        raw_sid = str(session_id).strip()
+        norm_sid = _normalize_sid(raw_sid)
+        return _sse_session_contexts.get(raw_sid) or _sse_session_contexts.get(norm_sid)
 
 
 def remove_stream_owner(session_id: str) -> None:
     """DAUTH-11 & OA-8: Remove stream ownership mapping and session context when SSE connection disconnects."""
     with _sse_owners_lock:
-        sid_str = str(session_id).strip()
-        sid_clean = sid_str.replace("-", "")
-        _sse_stream_owners.pop(sid_str, None)
-        _sse_stream_owners.pop(sid_clean, None)
-        _sse_session_contexts.pop(sid_str, None)
-        _sse_session_contexts.pop(sid_clean, None)
-        if len(sid_clean) == 32:
-            try:
-                import uuid
-                u_str = str(uuid.UUID(hex=sid_clean))
-                _sse_stream_owners.pop(u_str, None)
-                _sse_session_contexts.pop(u_str, None)
-            except Exception:
-                pass
+        raw_sid = str(session_id).strip()
+        norm_sid = _normalize_sid(raw_sid)
+        _sse_stream_owners.pop(raw_sid, None)
+        _sse_stream_owners.pop(norm_sid, None)
+        _sse_session_contexts.pop(raw_sid, None)
+        _sse_session_contexts.pop(norm_sid, None)
 
 
 def get_stream_owner(session_id: str) -> Optional[str]:
     """DAUTH-11: Retrieve registered OIDC owner for a given stream session ID."""
     with _sse_owners_lock:
-        sid_str = str(session_id).strip()
-        if sid_str in _sse_stream_owners:
-            return _sse_stream_owners[sid_str]
-        sid_clean = sid_str.replace("-", "")
-        if sid_clean in _sse_stream_owners:
-            return _sse_stream_owners[sid_clean]
-        if len(sid_clean) == 32:
-            try:
-                import uuid
-                u_str = str(uuid.UUID(hex=sid_clean))
-                if u_str in _sse_stream_owners:
-                    return _sse_stream_owners[u_str]
-            except Exception:
-                pass
-        return None
+        raw_sid = str(session_id).strip()
+        norm_sid = _normalize_sid(raw_sid)
+        return _sse_stream_owners.get(raw_sid) or _sse_stream_owners.get(norm_sid)
 
 # ── Scope → privilege mapping ─────────────────────────────────────────────────
 SCOPE_PRIVILEGE_MAP = {
@@ -193,17 +178,16 @@ class OIDCBearerMiddleware:
     """
 
     def __init__(self, app, issuer: str, audience: str):
-        self.app      = app
-        self.issuer   = issuer.rstrip("/")
+        self.app = app
+        self.raw_issuer = issuer
+        self.issuer = issuer.rstrip("/")
+        self.valid_issuers = {self.issuer, self.issuer + "/", issuer}
         self.audience = audience
         self._jwks_uri: Optional[str] = None
-        self._jwks: Optional[dict]    = None
+        self._jwks_client = None
 
     async def _get_jwks(self) -> dict:
-        """Fetch and cache the OIDC JWKS (JSON Web Key Set)."""
-        if self._jwks is not None:
-            return self._jwks
-
+        """Fetch and return JWKS dict (preserved for backward compatibility)."""
         import httpx
         discovery_url = f"{self.issuer}/.well-known/openid-configuration"
         async with httpx.AsyncClient() as client:
@@ -211,12 +195,25 @@ class OIDCBearerMiddleware:
             disc.raise_for_status()
             jwks_uri: str = disc.json()["jwks_uri"]
             self._jwks_uri = jwks_uri
-
             jwks = await client.get(jwks_uri, timeout=10)
             jwks.raise_for_status()
             self._jwks = jwks.json()
-        assert self._jwks is not None
         return self._jwks
+
+    async def _get_jwks_client(self):
+        """Fetch OIDC discovery document and initialize cached PyJWKClient."""
+        if self._jwks_client is not None:
+            return self._jwks_client
+
+        import jwt
+        if self._jwks_uri is None:
+            await self._get_jwks()
+
+        if self._jwks_uri is not None:
+            self._jwks_client = jwt.PyJWKClient(self._jwks_uri, cache_keys=True)
+            return self._jwks_client
+
+        raise RuntimeError("Could not initialize JWKS client")
 
     async def __call__(self, scope, receive, send):
         from starlette.requests import Request
@@ -246,31 +243,45 @@ class OIDCBearerMiddleware:
         token = auth_header[len("Bearer "):]
         try:
             import jwt  # pyjwt
-            await self._get_jwks()
-            if self._jwks_uri is None:
-                raise RuntimeError("JWKS URI could not be resolved from OIDC discovery document.")
-            jwks_client = jwt.PyJWKClient(self._jwks_uri)
-            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            jwks_client = await self._get_jwks_client()
+            if jwks_client is None:
+                raise RuntimeError("JWKS client could not be initialized.")
+            
+            # Non-blocking key lookup
+            signing_key = await asyncio.to_thread(
+                jwks_client.get_signing_key_from_jwt, token
+            )
+
+            # Unverified decode to check issuer matches trailing slash flexibility
+            unverified_claims = jwt.decode(token, options={"verify_signature": False})
+            token_iss = unverified_claims.get("iss", "")
+            expected_issuer = token_iss if token_iss in self.valid_issuers else self.issuer
 
             payload = jwt.decode(
                 token,
                 signing_key.key,
                 algorithms=["RS256", "ES256"],
                 audience=self.audience,
-                issuer=self.issuer,
-                options={"require": ["exp", "iat", "sub", "scope"]},
+                issuer=expected_issuer,
+                options={"require": ["exp", "iat", "sub"]},
             )
         except Exception as exc:
             logger.warning("INT-2: Token validation failed: %s", exc)
             response = JSONResponse(
-                {"error": "invalid_token", "message": str(exc)},
+                {"error": "invalid_token", "message": "Authentication failed: invalid or expired token."},
                 status_code=401,
             )
             await response(scope, receive, send)
             return
 
         # Resolve privilege from token scopes (highest wins)
-        scopes = payload.get("scope", "").split()
+        # Supports space-separated string, list, or Azure AD 'scp' claim
+        raw_scopes = payload.get("scope") or payload.get("scp") or ""
+        if isinstance(raw_scopes, list):
+            scopes = [str(s).strip() for s in raw_scopes]
+        else:
+            scopes = str(raw_scopes).split()
+
         privilege = "any"
         for scope_claim in scopes:
             tier = SCOPE_PRIVILEGE_MAP.get(scope_claim)
@@ -343,29 +354,23 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str):
         caller_sub = request.scope.get("state", {}).get("mcp_subject", "unknown")
         caller_priv = request.scope.get("state", {}).get("mcp_privilege", "any")
         caller_exp = float(request.scope.get("state", {}).get("mcp_exp", 0.0))
-        conn_id = request.query_params.get("session_id") or str(id(request))
-        token = current_connection_id.set(str(conn_id))
-
-        registered_keys = [str(conn_id)]
-        record_stream_owner(str(conn_id), caller_sub, caller_priv, caller_exp)
+        
+        # Do not allow query params to establish unauthenticated stream bindings
+        # We track streams as they are opened by the SSE transport
         before_keys = set(sse_transport._read_stream_writers.keys())
+        registered_keys = []
 
         try:
             async with sse_transport.connect_sse(
                 request.scope, request.receive, request._send
             ) as streams:
                 new_keys = set(sse_transport._read_stream_writers.keys()) - before_keys
-                ctx = get_sse_session_context(str(conn_id))
                 for k in new_keys:
                     k_str = str(k)
                     k_hex = k.hex if hasattr(k, "hex") else k_str
                     record_stream_owner(k_str, caller_sub, caller_priv, caller_exp)
                     record_stream_owner(k_hex, caller_sub, caller_priv, caller_exp)
                     registered_keys.extend([k_str, k_hex])
-                    if ctx:
-                        with _sse_owners_lock:
-                            _sse_session_contexts[k_str] = ctx
-                            _sse_session_contexts[k_hex] = ctx
 
                 if new_keys:
                     first_k = next(iter(new_keys))
@@ -379,7 +384,6 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str):
         finally:
             for k in registered_keys:
                 remove_stream_owner(k)
-            current_connection_id.reset(token)
 
     async def guarded_post_messages(scope, receive, send):
         """
@@ -404,42 +408,72 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str):
         caller_priv = scope.get("state", {}).get("mcp_privilege", "any")
         caller_exp = float(scope.get("state", {}).get("mcp_exp", 0.0))
 
-        if target_sid:
-            owner_sub = get_stream_owner(target_sid)
-            if owner_sub is not None and owner_sub != caller_sub:
-                logger.warning(
-                    "SECURITY (DAUTH-11): Cross-user SSE POST rejected! Caller '%s' "
-                    "attempted to post to stream '%s' owned by '%s'.",
-                    caller_sub,
-                    target_sid,
-                    owner_sub,
-                )
-                response = JSONResponse(
-                    {
-                        "jsonrpc": "2.0",
-                        "error": {
-                            "code": -32001,
-                            "message": "Forbidden: stream does not belong to authenticated user.",
-                        },
-                        "id": None,
+        if not target_sid:
+            response = JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32602,
+                        "message": "Bad Request: session_id query parameter is required.",
                     },
-                    status_code=403,
-                )
-                await response(scope, receive, send)
-                return
-
-            # OA-8: Synchronize live session context with incoming POST claims
-            update_sse_session_context(
-                stream_id=target_sid,
-                privilege=caller_priv,
-                exp=caller_exp,
-                auth_model="oidc",
+                    "id": None,
+                },
+                status_code=400,
             )
+            await response(scope, receive, send)
+            return
+
+        owner_sub = get_stream_owner(target_sid)
+        if owner_sub is None or owner_sub != caller_sub:
+            logger.warning(
+                "SECURITY (DAUTH-11): Cross-user or unassigned SSE POST rejected! Caller '%s' "
+                "attempted to post to stream '%s' (owner: '%s').",
+                caller_sub,
+                target_sid,
+                owner_sub,
+            )
+            response = JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32001,
+                        "message": "Forbidden: stream does not belong to authenticated user.",
+                    },
+                    "id": None,
+                },
+                status_code=403,
+            )
+            await response(scope, receive, send)
+            return
+
+        # OA-8: Synchronize live session context with incoming POST claims
+        update_sse_session_context(
+            stream_id=target_sid,
+            privilege=caller_priv,
+            exp=caller_exp,
+            auth_model="oidc",
+        )
 
         await sse_transport.handle_post_message(scope, receive, send)
 
     async def health(_: Request):
         return JSONResponse({"status": "ok"})
+
+    from contextlib import asynccontextmanager
+    from .session import start_periodic_session_cleanup
+
+    @asynccontextmanager
+    async def app_lifespan(app: Starlette):
+        cleanup_task = asyncio.create_task(start_periodic_session_cleanup(300))
+        app.state._cleanup_task = cleanup_task
+        try:
+            yield
+        finally:
+            cleanup_task.cancel()
+            try:
+                await cleanup_task
+            except asyncio.CancelledError:
+                pass
 
     app = Starlette(
         routes=[
@@ -451,7 +485,8 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str):
                     Mount("/messages", app=guarded_post_messages),
                 ],
             ),
-        ]
+        ],
+        lifespan=app_lifespan,
     )
 
     app.add_middleware(

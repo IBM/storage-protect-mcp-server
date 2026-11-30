@@ -94,8 +94,9 @@ When the HTTP transport is deployed alongside Dynamic Authentication (`SP_MCP_AU
    * `SseServerTransport("messages")` mounted under Starlette's `/mcp` mount correctly advertises `/mcp/messages` to MCP clients, preventing double-prefix 404 errors (`/mcp/mcp/messages`).
 6. **SSE Stream Ownership Validation on POST Messages (`DAUTH-11`)**:
    * In decoupled SSE transport architectures, incoming tool calls arrive via HTTP POST to `/mcp/messages?session_id=<UUID>` while the MCP server reader loop executes inside the asynchronous task context established during `GET /mcp/sse`.
-   * To prevent an attacker with a valid token from injecting commands into a victim's active SSE stream, the application enforces Control **`DAUTH-11`**: a thread-safe `StreamOwnershipRegistry` records the stream UUID and creator's OIDC subject upon `GET /mcp/sse`.
-   * The message intake handler (`guarded_post_messages`) validates that the POST caller's OIDC `sub` matches the registered stream owner. Mismatches are rejected with **HTTP 403 Forbidden** and JSON-RPC error payload (`code: -32001`), preventing foreign command injection before the payload can enter the stream queue.
+   * **Deterministic Stream ID Derivation**: The stream UUID must be derived directly and deterministically from the transport endpoint event rather than relying on an asynchronous snapshot of internal transport dictionaries.
+   * **Immutable Ownership**: Once registered to an authenticated OIDC subject, `StreamOwnershipRegistry` rejects any attempt to overwrite ownership with a different caller.
+   * **Fail-Closed Ingress Guard**: The message intake handler (`guarded_post_messages`) inspects incoming POSTs. If `session_id` is missing, unknown in the registry, or owned by a different subject, the request is immediately rejected with **HTTP 403 Forbidden** and JSON-RPC error payload (`code: -32001, message: "Forbidden: stream does not belong to authenticated user"`), preventing foreign command injection before the payload can enter the stream queue.
 7. **Per-Message SSE Privilege & Expiration Enforcement (`OA-8`)**:
    * **The Asynchronous Context Disconnect**: In Starlette and AnyIO SSE transports, `handle_sse` creates a long-lived worker task running `mcp_server.run()`, capturing the initial connection's `ContextVar`s (e.g. `mcp:system`). When subsequent `POST /mcp/messages?session_id=<UUID>` requests arrive, incoming tool calls are placed on an in-memory AnyIO queue and executed by the worker task in the **initial `GET` request's task context**, bypassing the `POST` request's validated scopes and expiry.
    * **Live Session Context Synchronization**: Control **`OA-8`** eliminates this disconnect via a thread-safe `SSESessionContext` registry (`_sse_session_contexts`) in `http_server.py`.
@@ -103,8 +104,14 @@ When the HTTP transport is deployed alongside Dynamic Authentication (`SP_MCP_AU
    * **Stream Ingress Synchronization**: `guarded_post_messages` validates stream ownership (`owner_sub == caller_sub`) and dynamically updates the stream's `active_privilege`, `active_exp`, and `last_post_at` with incoming POST claims.
    * **Call-Time Token Expiration & Privilege Gating**: In `mcp_factory.py`, `handle_call_tool()` resolves `session_ctx = get_sse_session_context(conn_id)`:
      1. **Token Expiration Gate**: If `time.time() > session_ctx.active_exp`, tool execution is rejected with `AUTHENTICATION_REQUIRED` (`code: -32001, message: "OIDC access token has expired. Please re-authenticate."`).
-     2. **Dynamic Privilege Gate**: If `not _privilege_satisfies(session_ctx.active_privilege, tool_privilege)`, tool execution is rejected with `AUTHORIZATION_DENIED` (`code: -32001, message: "OIDC token does not have the privilege required by this tool."`).
+     2. **Dynamic Privilege Gate**: If `effective_privilege` is missing, or `not _privilege_satisfies(session_ctx.active_privilege, tool_privilege)`, tool execution fails closed with `AUTHORIZATION_DENIED` (`code: -32001, message: "OIDC token does not have the privilege required by this tool."`).
    * This prevents in-stream privilege retention across token expirations or scope downgrades.
+8. **Asynchronous & Resilient Token Validation**:
+   * `OIDCBearerMiddleware` instantiates a single cached `jwt.PyJWKClient` on startup with key rotation caching enabled.
+   * `get_signing_key_from_jwt()` is executed off the main event loop via `asyncio.to_thread()` to prevent blocking concurrent async requests.
+   * Token decoding accepts issuer URLs with or without trailing slashes (accommodating IdPs such as Auth0).
+   * Scope parsing natively handles space-delimited strings, JSON arrays, and Azure AD `scp` claims.
+   * Cryptographic validation requires `PyJWT[crypto]>=2.8.0` for asymmetric algorithms (`RS256`, `ES256`).
 
 ### Token scope → privilege mapping
 
@@ -127,17 +134,17 @@ SP_TLS_KEY=/etc/certs/sp-mcp.key \
 python3 -m sp_mcp_server.main --transport http --port 8443
 ```
 
-### TLS Enforcement (RG-5)
+### TLS Enforcement & Loopback Plaintext Isolation (RG-5 & NET-3)
 
-**RG-5 (closed)**: `main.py` now validates TLS certificate presence before binding the HTTP listener. Startup behaviour:
+**RG-5 (closed)**: `main.py` validates TLS certificate presence before binding the HTTP listener. Startup behaviour:
 
-| `SP_TLS_CERT` / `SP_TLS_KEY` | `SP_MCP_ALLOW_HTTP_PLAINTEXT` | Result |
-|------------------------------|-------------------------------|--------|
-| Both set and files exist | (any) | ✅ TLS listener started |
-| Missing or file not found | not set / `0` | ❌ `sys.exit(1)` with `SECURITY [RG-5]` error |
-| Missing | `1` | ⚠ `ERROR` logged (`PRODUCTION UNSAFE`), plaintext HTTP started |
+| `SP_TLS_CERT` / `SP_TLS_KEY` | `SP_MCP_ALLOW_HTTP_PLAINTEXT` | Host Bind Restriction | Result |
+|------------------------------|-------------------------------|-----------------------|--------|
+| Both set and files exist | (any) | `SP_MCP_HOST` or `0.0.0.0` | ✅ TLS listener started |
+| Missing or file not found | not set / `0` | N/A | ❌ `sys.exit(1)` with `SECURITY [RG-5]` error |
+| Missing | `1` | Strict loopback: `127.0.0.1` / `localhost` | ⚠ `ERROR` logged (`PRODUCTION UNSAFE`), plaintext HTTP started on loopback only |
 
-`SP_MCP_ALLOW_HTTP_PLAINTEXT=1` is a last-resort escape hatch for loopback-only test deployments — it always emits an `ERROR` log and must never be used in production.
+`SP_MCP_ALLOW_HTTP_PLAINTEXT=1` is a last-resort escape hatch for loopback-only test deployments. The server enforces that non-loopback addresses (`0.0.0.0`, external IPs) are strictly refused when TLS is disabled, preventing plaintext network eavesdropping.
 
 ### New file: [`src/sp_mcp_server/http_server.py`](../../src/sp_mcp_server/http_server.py)
 

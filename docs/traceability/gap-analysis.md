@@ -93,10 +93,12 @@ Post-remediation additions: CRED-5 (idempotent SP service account provisioning s
   - Delegated session credentials (`username`, `password`) are applied through `current_execution_credentials` context variable; cleared in the `finally` block after each tool call (**DAUTH-5**, **DAUTH-5b**).
   - Dedicated subprocess assertions confirm that `-ID=` and `-PA=` arguments are passed when `current_execution_credentials` is set (**DAUTH-5a**).
   - `_check_session_target_server()` enforces `SessionLease.target_server` binding; sessions authenticated against one server stanza are rejected with `AUTHORIZATION_DENIED` if reused against a different one (**DAUTH-7**). Single-server deployments skip the check.
-  - `SessionLease.password` is set to `None` on every removal path — `revoke_session()`, expiry in `get_session()`, bulk `cleanup_expired()`, and `clear()` at shutdown (**DAUTH-8** / AUD-08).
+  - `SessionLease.password` is dereferenced and set to `None` on every removal path — `revoke_session()`, expiry in `get_session()`, bulk `cleanup_expired()`, and `clear()` at shutdown (**DAUTH-8** / AUD-08). Sliding inactivity TTL is evaluated using `time.monotonic()`.
   - `LogoutSession` tool (`logout_session`, `required_privilege: any`) allows users to explicitly revoke their session, zeroing the in-memory credential and clearing audit context variables (**DAUTH-9** / AUD-08).
-  - **DAUTH-10 (Multi-Client Transport Isolation & Stdio Session Persistence)**: Binds `SessionLease` to caller OIDC subject and transport connection ID. In single-tenant stdio mode, binds `connection_id="stdio"`, enabling turn-to-turn session lookup via fallback resolution in `mcp_factory.py` and reverse-chronological search in `SessionManager`.
-  - **DAUTH-11 (SSE Stream Principal Invariant Enforcement)**: Enforces stream ownership via `guarded_post_messages` middleware; rejects HTTP POSTs to `/mcp/messages?session_id=<UUID>` where caller OIDC `sub` does not match the registered stream owner in `StreamOwnershipRegistry` with HTTP 403 Forbidden.
+  - **DAUTH-10 (Multi-Client Transport Isolation & Stdio Session Persistence)**: Binds `SessionLease` to caller OIDC subject and transport connection ID. In single-tenant stdio mode, binds `connection_id="stdio"`, enabling turn-to-turn session lookup via fallback resolution in `mcp_factory.py` and reverse-chronological search in `SessionManager`. Resets execution context with `current_execution_credentials.set(None)` (eliminating truthy `(None, None)` evaluation).
+  - **DAUTH-11 (SSE Stream Principal Invariant Enforcement)**: Enforces stream ownership via `guarded_post_messages` middleware; rejects HTTP POSTs to `/mcp/messages?session_id=<UUID>` where caller OIDC `sub` does not match the registered stream owner in `StreamOwnershipRegistry` with HTTP 403 Forbidden. Enforces strict fail-closed rejection when `session_id` is missing or unassigned, and refuses overwriting established stream ownership.
+  - **CRED-1 / ACC-2 Alignment**: `config.credential_for` searches upwards from requested tier to `system` (narrowest satisfying credential). `parse_sp_privileges` handles both comma-delimited CSV and verbose formats. In dynamic mode, tool registration bypasses startup filtering so all tools are available to dynamically authenticated users.
+  - **NET-4 (Plaintext Loopback Isolation)**: When running without TLS (`SP_MCP_ALLOW_HTTP_PLAINTEXT=1`), the server strictly binds to loopback (`127.0.0.1`, `SP_MCP_HOST`) and refuses non-loopback interfaces.
 
 ---
 
@@ -105,7 +107,7 @@ Post-remediation additions: CRED-5 (idempotent SP service account provisioning s
 All 7 post-implementation residual gaps (RG-1 through RG-7) are closed and covered by automated regression tests in [`tests/test_sec_startup.py`](../../tests/test_sec_startup.py) and related security test suites:
 
 | Item | Control Focus | Source Implementation | Test Validation | Current Status |
-| :--- | :--- | :--- | :--- | :---: |
+| :--- | :--- | :--- | :--- | :--- |
 | **RG-1** | Production startup guard | [`mcp_factory.py:93-109`](../../src/sp_mcp_server/mcp_factory.py) | `TestProductionGuard` | ✅ Validated |
 | **RG-2** | Atomic `.env` permission check | [`config.py:117`](../../src/sp_mcp_server/config.py) | `TestEnvFilePermissions`, `TestSecureStartup` | ✅ Validated |
 | **RG-3** | Silent execution for password tools | [`commands/base.py:92`](../../src/sp_mcp_server/commands/base.py) | `TestPasswordCommandsSilentExecution` | ✅ Validated |
@@ -122,9 +124,9 @@ All 7 post-implementation residual gaps (RG-1 through RG-7) are closed and cover
 | **DAUTH-7** | `target_server` binding via `_check_session_target_server()` | [`mcp_factory.py`](../../src/sp_mcp_server/mcp_factory.py) | `TestTargetServerBinding` (6 paths) | ✅ Validated |
 | **DAUTH-8** | `SessionLease.password` zeroed on all removal paths | [`session.py`](../../src/sp_mcp_server/session.py) | `TestSessionCredentialLifecycle` (4 paths) | ✅ Validated |
 | **DAUTH-9** | `logout_session` explicit revocation tool | [`commands/system/auth.py`](../../src/sp_mcp_server/commands/system/auth.py) | `TestSessionCredentialLifecycle` (3 paths) | ✅ Validated |
-| **DAUTH-10** | Stdio session persistence & multi-client isolation | [`session.py`](../../src/sp_mcp_server/session.py) · [`mcp_factory.py`](../../src/sp_mcp_server/mcp_factory.py) | `TestMultiClientDynamicAuthIsolation` | ⚠️ Spec Aligned (Stdio Fallback) |
-| **DAUTH-11** | SSE stream principal invariant enforcement | [`http_server.py`](../../src/sp_mcp_server/http_server.py) | Target integration tests (POST ownership) | 📋 Spec Aligned (Stream Registry) |
-| **OA-8** | Live SSE session context synchronization & token lifetime bounding (VUL0790479) | [`http_server.py`](../../src/sp_mcp_server/http_server.py) · [`mcp_factory.py`](../../src/sp_mcp_server/mcp_factory.py) | `tests/test_sec_oauth2.py` (TC-OA8-01..03) | 📋 Spec Aligned (Context Registry) |
+| **DAUTH-10** | Stdio session persistence & multi-client isolation | [`session.py`](../../src/sp_mcp_server/session.py) · [`mcp_factory.py`](../../src/sp_mcp_server/mcp_factory.py) | `TestMultiClientDynamicAuthIsolation` | ✅ Remediated (Stdio Fallback & ContextVar Reset) |
+| **DAUTH-11** | SSE stream principal invariant enforcement | [`http_server.py`](../../src/sp_mcp_server/http_server.py) | Target integration tests (POST ownership) | ✅ Remediated (Fail-Closed Stream Registry) |
+| **OA-8** | Live SSE session context synchronization & token lifetime bounding (VUL0790479) | [`http_server.py`](../../src/sp_mcp_server/http_server.py) · [`mcp_factory.py`](../../src/sp_mcp_server/mcp_factory.py) | `tests/test_sec_oauth2.py` (TC-OA8-01..03) | ✅ Remediated (Context Registry) |
 | **CRED-5** | Tiered service account provisioning script | [`scripts/provision-sp-service-accounts.sh`](../../scripts/provision-sp-service-accounts.sh) | Script present; deployment execution | ✅ Validated |
 
 ### 4.1 Anti-Masking Testing Principles for Asynchronous Transports

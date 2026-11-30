@@ -76,13 +76,16 @@ class BaseCommand(ABC):
         """
         return "any"
 
-    # ── existing tool_type (kept for backward compatibility) ─────────────
+    # ── explicit read-only property ──────────────────────────────────────
+    @property
+    def is_read_only(self) -> bool:
+        """Explicit classification. Subclasses override to True for read-only query operations."""
+        return False
+
     @property
     def tool_type(self) -> str:
-        """Infers read-only vs destructive from name. Legacy — prefer required_privilege."""
-        if self.name.lower().startswith("query") or "info" in self.name.lower():
-            return "read-only"
-        return "destructive"
+        """Infers read-only vs destructive. Legacy compatibility mapping."""
+        return "read-only" if self.is_read_only else "destructive"
 
     # ── existing helper methods unchanged ────────────────────────────────
     def _execute_simple_query(self, query_cmd: str) -> str:
@@ -207,20 +210,38 @@ _PRIVILEGE_SATISFIES: Dict[str, set] = {
 
 def _parse_sp_privilege(query_admin_stdout: str) -> str:
     """
-    Parse the privilege class from QUERY ADMIN <name> FORMAT=DETAILED output.
+    ACC-2: Parse the privilege class from QUERY ADMIN <name> output.
+    Handles both FORMAT=DETAILED keywords and raw comma-delimited CSV rows.
     Returns the broadest privilege tier the account holds.
     """
-    upper = query_admin_stdout.upper()
+    upper = (query_admin_stdout or "").upper()
+    privileges = {"any"}
 
-    # IBM SP prints 'System Privilege: Yes' for system admins
+    # 1. Verbose FORMAT=DETAILED keyword format
     if "SYSTEM PRIVILEGE: YES" in upper:
         return "system"
     if "POLICY PRIVILEGE: YES" in upper:
-        return "policy"
+        privileges.add("policy")
     if "STORAGE PRIVILEGE: YES" in upper:
-        return "storage"
+        privileges.add("storage")
     if "OPERATOR PRIVILEGE: YES" in upper:
-        return "operator"
+        privileges.add("operator")
+
+    # 2. Comma-delimited CSV format (dsmadmc -DATAONLY=YES -COMMAdelimited)
+    for line in upper.splitlines():
+        fields = [f.strip() for f in line.split(",")]
+        if len(fields) >= 6 and fields[5] == "YES":
+            return "system"
+        if len(fields) >= 11 and ("INCLUDED WITH SYSTEM" in fields[10] or fields[10] == "YES"):
+            privileges.add("policy")
+        if len(fields) >= 12 and ("INCLUDED WITH SYSTEM" in fields[11] or fields[11] == "YES"):
+            privileges.add("storage")
+        if len(fields) >= 13 and ("INCLUDED WITH SYSTEM" in fields[12] or fields[12] == "YES"):
+            privileges.add("operator")
+
+    for tier in ["system", "policy", "storage", "operator", "any"]:
+        if tier in privileges:
+            return tier
     return "any"
 
 
@@ -239,17 +260,24 @@ def create_mcp_server(
     _validate_session_security(admc_cli, config)
 
     # ── ACC-2: determine account privilege tier ──────────────────────────
-    stdout, _, code = admc_cli.execute(
-        f"QUERY ADMIN {config.admin_id} FORMAT=DETAILED"
-    )
-    if code == 0:
-        account_privilege = _parse_sp_privilege(stdout)
+    auth_mode = os.environ.get("SP_MCP_AUTH_MODE", "service_account").lower()
+    if auth_mode == "dynamic":
+        # In dynamic mode, human admins authenticate at runtime; do not filter tools at startup
+        satisfies = {"system", "policy", "storage", "operator", "any"}
     else:
-        logger.warning(
-            "ACC-2: Could not determine SP privilege for '%s'. "
-            "Defaulting to 'any' (read-only tools only).",
-            config.admin_id
-        )
+        cred = config.credential_for("system")
+        account_id = cred.admin_id if cred else config.admin_id
+        account_privilege = "any"
+        if account_id:
+            stdout, _, code = admc_cli.execute(f"QUERY ADMIN {account_id} FORMAT=DETAILED")
+            if code == 0:
+                account_privilege = _parse_sp_privilege(stdout)
+            else:
+                logger.warning(
+                    "ACC-2: Could not determine SP privilege for '%s'. Defaulting to 'any'.",
+                    account_id
+                )
+        satisfies = _PRIVILEGE_SATISFIES.get(account_privilege, {"any"})
         account_privilege = "any"
 
     satisfies = _PRIVILEGE_SATISFIES.get(account_privilege, {"any"})

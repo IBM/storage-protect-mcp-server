@@ -36,7 +36,7 @@ def reset_execution_state() -> None:
     current_session_id.set(None)
     current_audit_user.set(None)
     current_request_privilege.set(None)
-    current_execution_credentials.set((None, None))
+    current_execution_credentials.set(None)
     current_connection_id.set(None)
 
 # ── Logging ──────────────────────────────────────────────────────────────────
@@ -441,17 +441,39 @@ _PRIVILEGE_SATISFIES: Dict[str, Set[str]] = {
 def _parse_sp_privilege(query_admin_stdout: str) -> str:
     """
     ACC-2: Parse the privilege class from QUERY ADMIN <name> FORMAT=DETAILED output.
+    Supports both key-value formatted output and comma-delimited flat CSV records.
     Returns the broadest privilege tier the account holds.
     """
     upper = query_admin_stdout.upper()
-    if "SYSTEM PRIVILEGE: YES" in upper:
+    
+    # 1. Check verbose key: value format
+    if "SYSTEM PRIVILEGE: YES" in upper or "SYSTEM PRIVILEGE:YES" in upper:
         return "system"
-    if "POLICY PRIVILEGE: YES" in upper:
+    if "POLICY PRIVILEGE: YES" in upper or "POLICY PRIVILEGE:YES" in upper:
         return "policy"
-    if "STORAGE PRIVILEGE: YES" in upper:
+    if "STORAGE PRIVILEGE: YES" in upper or "STORAGE PRIVILEGE:YES" in upper:
         return "storage"
-    if "OPERATOR PRIVILEGE: YES" in upper:
+    if "OPERATOR PRIVILEGE: YES" in upper or "OPERATOR PRIVILEGE:YES" in upper:
         return "operator"
+
+    # 2. Check comma-delimited CSV format
+    # Columns in QUERY ADMIN FORMAT=DETAILED (CSV):
+    #   9: System Priv, 10: Policy Priv, 11: Storage Priv, 12: Operator Priv
+    for line in query_admin_stdout.splitlines():
+        line = line.strip()
+        if not line or line.startswith("ANS"):
+            continue
+        tokens = [t.strip().upper() for t in line.split(",")]
+        if len(tokens) >= 13:
+            if tokens[9] == "YES":
+                return "system"
+            if tokens[10] == "YES":
+                return "policy"
+            if tokens[11] == "YES":
+                return "storage"
+            if tokens[12] == "YES":
+                return "operator"
+
     return "any"
 
 
@@ -597,31 +619,43 @@ def create_mcp_server(
 
     # ── ACC-2: determine account privilege tier and narrow tool registration ──
     from .config import PRIVILEGE_TIERS as CONFIG_TIERS
-    # Use the broadest credential to discover privilege (system is the default tier
-    # used by DsmAdmcWrapper when no privilege is specified).
-    cred = config.credential_for("system")
-    account_id_for_query = cred.admin_id if cred else None
-    account_privilege = "any"  # safe default if we can't query
+    auth_mode = os.environ.get("SP_MCP_AUTH_MODE", "service_account").lower()
+    account_privilege = "all" if auth_mode == "dynamic" else "any"
 
-    if account_id_for_query:
-        stdout, _, code = admc_cli.execute(
-            f"QUERY ADMIN {account_id_for_query} FORMAT=DETAILED"
+    if auth_mode == "dynamic":
+        # In dynamic authentication mode, end users authenticate on-demand.
+        # Bypass startup service-account privilege filtering so all tools are registered.
+        satisfies: Set[str] = set(CONFIG_TIERS)
+        logger.info(
+            "ACC-2: SP_MCP_AUTH_MODE=dynamic active. Bypassing service account filtering; "
+            "registering all tools: %s",
+            satisfies,
         )
-        if code == 0:
-            account_privilege = _parse_sp_privilege(stdout)
-        else:
-            logger.warning(
-                "ACC-2: Could not determine SP privilege for '%s'. "
-                "Defaulting to 'any' (read-only tools only).",
-                account_id_for_query,
-            )
+    else:
+        # Use the broadest credential to discover privilege (system is the default tier
+        # used by DsmAdmcWrapper when no privilege is specified).
+        cred = config.credential_for("system")
+        account_id_for_query = cred.admin_id if cred else None
 
-    satisfies: Set[str] = _PRIVILEGE_SATISFIES.get(account_privilege, {"any"})
-    logger.info(
-        "ACC-2: Account '%s' has SP privilege '%s'. "
-        "Will register tools requiring: %s",
-        account_id_for_query, account_privilege, satisfies,
-    )
+        if account_id_for_query:
+            stdout, _, code = admc_cli.execute(
+                f"QUERY ADMIN {account_id_for_query} FORMAT=DETAILED"
+            )
+            if code == 0:
+                account_privilege = _parse_sp_privilege(stdout)
+            else:
+                logger.warning(
+                    "ACC-2: Could not determine SP privilege for '%s'. "
+                    "Defaulting to 'any' (read-only tools only).",
+                    account_id_for_query,
+                )
+
+        satisfies: Set[str] = _PRIVILEGE_SATISFIES.get(account_privilege, {"any"})
+        logger.info(
+            "ACC-2: Account '%s' has SP privilege '%s'. "
+            "Will register tools requiring: %s",
+            account_id_for_query, account_privilege, satisfies,
+        )
     # ─────────────────────────────────────────────────────────────────────────
 
     commands = {}
@@ -804,6 +838,15 @@ def create_mcp_server(
         if effective_privilege is None:
             effective_privilege = current_request_privilege.get()
 
+        # If running on network/HTTP transport and effective privilege cannot be determined, fail closed
+        transport_type = getattr(config, "transport", "stdio").lower()
+        if transport_type == "http" and effective_privilege is None:
+            return [TextContent(type="text", text=json.dumps({
+                "is_error": True,
+                "error_type": "AUTHORIZATION_DENIED",
+                "message": "Missing OIDC authorization claims for request.",
+            }))]
+
         if effective_privilege and not _privilege_satisfies(effective_privilege, tool_privilege):
             return [TextContent(type="text", text=json.dumps({
                 "is_error": True,
@@ -813,67 +856,69 @@ def create_mcp_server(
 
         # ── POL-4: emit attribution scratchpad entry for write operations ─────
         correlation_id = None
-        if tool_privilege in _WRITE_PRIVILEGES:
-            correlation_id = uuid.uuid4().hex[:12]
-            # NR-1 / POL-4: Compound attribution in dynamic mode; standard user_id in service_account mode
-            if session:
-                oidc_user = session.oidc_subject or current_audit_user.get() or "local"
-                audit_msg = (
-                    f"MCP_AUDIT oidc_user={oidc_user} "
-                    f"sp_admin={session.username} "
-                    f"tool={name} "
-                    f"priv={tool_privilege} "
-                    f"corr={correlation_id}"
-                )
-            else:
-                user_id = (session_ctx.owner_sub if session_ctx else None) or current_audit_user.get() or os.environ.get("SP_MCP_USER") or "local"
-                audit_msg = (
-                    f"MCP_AUDIT user={user_id} "
-                    f"tool={name} "
-                    f"priv={tool_privilege} "
-                    f"corr={correlation_id}"
-                )
-            logger.info("POL-4: Emitting audit correlation: %s", audit_msg)
-            strict_audit = os.environ.get("SP_MCP_STRICT_AUDIT", "0") == "1"
-            try:
-                _stdout, _stderr, _code = await asyncio.to_thread(
-                    admc_cli.execute,
-                    f'DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="{audit_msg}"',
-                )
-                if _code != 0:
-                    # RG-4 / NR-4: Explicit ERROR so SIEM/log aggregators can detect audit gaps.
-                    logger.error(
-                        "SECURITY [POL-4 / RG-4 / NR-4]: Audit write FAILED for tool='%s' "
-                        "corr=%s (SP returned code %d: %s). "
-                        "%s"
-                        "Verify SCRATCHPADENTRY write permission for the service account.",
-                        name, correlation_id, _code, (_stderr or "no detail").strip(),
-                        "Execution ABORTED due to SP_MCP_STRICT_AUDIT=1. " if strict_audit else "Write operation will proceed but this event has no ACTLOG record. ",
-                    )
-                    if strict_audit:
-                        raise RuntimeError(
-                            f"Strict audit failure: unable to record ACTLOG entry ({_stderr or 'code ' + str(_code)})"
-                        )
-            except Exception as audit_exc:
-                if strict_audit and not isinstance(audit_exc, RuntimeError):
-                    logger.error(
-                        "SECURITY [POL-4 / RG-4 / NR-4]: Audit write raised exception for "
-                        "tool='%s' corr=%s: %s. Execution ABORTED due to SP_MCP_STRICT_AUDIT=1.",
-                        name, correlation_id, audit_exc,
-                    )
-                    raise RuntimeError(f"Strict audit failure: {audit_exc}") from audit_exc
-                elif not strict_audit:
-                    # RG-4: Promoted from WARNING to ERROR for SIEM detectability.
-                    logger.error(
-                        "SECURITY [POL-4 / RG-4]: Audit write raised exception for "
-                        "tool='%s' corr=%s: %s. "
-                        "Write operation will proceed but this event has no ACTLOG record.",
-                        name, correlation_id, audit_exc,
+        try:
+            if tool_privilege in _WRITE_PRIVILEGES:
+                correlation_id = uuid.uuid4().hex[:12]
+                # NR-1 / POL-4: Compound attribution in dynamic mode; standard user_id in service_account mode
+                if session:
+                    oidc_user = session.oidc_subject or current_audit_user.get() or "local"
+                    raw_msg = (
+                        f"MCP_AUDIT oidc_user={oidc_user} "
+                        f"sp_admin={session.username} "
+                        f"tool={name} "
+                        f"priv={tool_privilege} "
+                        f"corr={correlation_id}"
                     )
                 else:
-                    raise
+                    user_id = (session_ctx.owner_sub if session_ctx else None) or current_audit_user.get() or os.environ.get("SP_MCP_USER") or "local"
+                    raw_msg = (
+                        f"MCP_AUDIT user={user_id} "
+                        f"tool={name} "
+                        f"priv={tool_privilege} "
+                        f"corr={correlation_id}"
+                    )
+                # Sanitize audit message for SP scratchpad: remove quotes and truncate to 250 chars
+                sanitized_msg = raw_msg.replace('"', '').replace("'", "")[:250]
+                logger.info("POL-4: Emitting audit correlation: %s", sanitized_msg)
+                strict_audit = os.environ.get("SP_MCP_STRICT_AUDIT", "0") == "1"
+                try:
+                    _stdout, _stderr, _code = await asyncio.to_thread(
+                        admc_cli.execute,
+                        f'DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="{sanitized_msg}"',
+                    )
+                    if _code != 0:
+                        # RG-4 / NR-4: Explicit ERROR so SIEM/log aggregators can detect audit gaps.
+                        logger.error(
+                            "SECURITY [POL-4 / RG-4 / NR-4]: Audit write FAILED for tool='%s' "
+                            "corr=%s (SP returned code %d: %s). "
+                            "%s"
+                            "Verify SCRATCHPADENTRY write permission for the service account.",
+                            name, correlation_id, _code, (_stderr or "no detail").strip(),
+                            "Execution ABORTED due to SP_MCP_STRICT_AUDIT=1. " if strict_audit else "Write operation will proceed but this event has no ACTLOG record. ",
+                        )
+                        if strict_audit:
+                            raise RuntimeError(
+                                f"Strict audit failure: unable to record ACTLOG entry ({_stderr or 'code ' + str(_code)})"
+                            )
+                except Exception as audit_exc:
+                    if strict_audit and not isinstance(audit_exc, RuntimeError):
+                        logger.error(
+                            "SECURITY [POL-4 / RG-4 / NR-4]: Audit write raised exception for "
+                            "tool='%s' corr=%s: %s. Execution ABORTED due to SP_MCP_STRICT_AUDIT=1.",
+                            name, correlation_id, audit_exc,
+                        )
+                        raise RuntimeError(f"Strict audit failure: {audit_exc}") from audit_exc
+                    elif not strict_audit:
+                        # RG-4: Promoted from WARNING to ERROR for SIEM detectability.
+                        logger.error(
+                            "SECURITY [POL-4 / RG-4]: Audit write raised exception for "
+                            "tool='%s' corr=%s: %s. "
+                            "Write operation will proceed but this event has no ACTLOG record.",
+                            name, correlation_id, audit_exc,
+                        )
+                    else:
+                        raise
 
-        try:
             result = await asyncio.to_thread(cmd.execute, arguments or {})
             if correlation_id:
                 logger.info(
@@ -891,9 +936,14 @@ def create_mcp_server(
 
 async def run_server(server: Server):
     """Run the server using stdio transport."""
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            server.create_initialization_options()
-        )
+    from .session import start_periodic_session_cleanup
+    cleanup_task = asyncio.create_task(start_periodic_session_cleanup(300))
+    try:
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(
+                read_stream,
+                write_stream,
+                server.create_initialization_options()
+            )
+    finally:
+        cleanup_task.cancel()

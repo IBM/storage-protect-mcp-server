@@ -6,7 +6,6 @@ import argparse
 
 # ── CRED-3 / RG-2: permission check + dotenv in one atomic call ───────────────
 from .config import secure_startup
-secure_startup()
 # ─────────────────────────────────────────────────────────────────────────────
 
 from .mcp_factory import create_mcp_server, run_server
@@ -117,6 +116,8 @@ async def main():
         tls_key  = os.environ.get("SP_TLS_KEY")
         allow_plaintext = os.environ.get("SP_MCP_ALLOW_HTTP_PLAINTEXT", "0") == "1"
 
+        host = os.environ.get("SP_MCP_HOST", "127.0.0.1").strip()
+
         if not (tls_cert and tls_key):
             if not allow_plaintext:
                 logger.error(
@@ -126,6 +127,15 @@ async def main():
                     "without TLS. "
                     "Provide certificate and key files, or set "
                     "SP_MCP_ALLOW_HTTP_PLAINTEXT=1 for loopback-only test deployments."
+                )
+                sys.exit(1)
+            # Enforce loopback binding if plaintext is enabled
+            if host not in ("127.0.0.1", "::1", "localhost"):
+                logger.error(
+                    "SECURITY [RG-5]: SP_MCP_ALLOW_HTTP_PLAINTEXT=1 is only permitted "
+                    "on loopback addresses (127.0.0.1, ::1, localhost). "
+                    "Refusing to bind plaintext HTTP to %s.",
+                    host,
                 )
                 sys.exit(1)
             logger.error(
@@ -147,12 +157,12 @@ async def main():
 
         app = create_http_app(server, oidc_issuer, oidc_audience)
         logger.info(
-            "INT-2: Starting HTTP/SSE transport on port %d with OIDC issuer %s",
-            args.port, oidc_issuer,
+            "INT-2: Starting HTTP/SSE transport on %s:%d with OIDC issuer %s",
+            host, args.port, oidc_issuer,
         )
         uvicorn_config = uvicorn.Config(
             app,
-            host="0.0.0.0",
+            host=host,
             port=args.port,
             ssl_keyfile=tls_key,
             ssl_certfile=tls_cert,
@@ -162,11 +172,16 @@ async def main():
     else:
         await run_server(server)
 
-if __name__ == "__main__":
+def main_sync():
+    """Synchronous entry point for console_scripts."""
+    secure_startup()
     try:
-        asyncio.run(main())
+        sys.exit(asyncio.run(main()) or 0)
     except KeyboardInterrupt:
-        pass
+        sys.exit(0)
     except Exception as e:
-        logger.exception("Server failed")
+        logger.exception("Server failed: %s", e)
         sys.exit(1)
+
+if __name__ == "__main__":
+    main_sync()

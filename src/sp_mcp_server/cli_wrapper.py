@@ -2,6 +2,7 @@ import subprocess
 import shutil
 import os
 import glob
+import shlex
 import contextvars
 from typing import List, Tuple, Dict, Any, Optional
 import logging
@@ -13,6 +14,33 @@ logger = logging.getLogger(__name__)
 current_execution_credentials: contextvars.ContextVar[Optional[Tuple[str, str]]] = contextvars.ContextVar(
     "current_execution_credentials", default=None
 )
+
+DEFAULT_CLI_TIMEOUT = 30
+
+
+def _run_subprocess(
+    args: List[str],
+    timeout: int = DEFAULT_CLI_TIMEOUT,
+    input_str: Optional[str] = None,
+) -> Tuple[str, str, int]:
+    """Execute a subprocess safely with timeout and return (stdout, stderr, code)."""
+    kwargs = {
+        "capture_output": True,
+        "text": True,
+        "check": False,
+        "timeout": timeout,
+    }
+    if input_str is not None:
+        kwargs["input"] = input_str
+
+    try:
+        process = subprocess.run(args, **kwargs)
+        return process.stdout, process.stderr, process.returncode
+    except subprocess.TimeoutExpired as e:
+        stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        stderr = e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")
+        logger.error("Command timed out after %d seconds", timeout)
+        return stdout, stderr or f"Command execution timed out after {timeout} seconds", 124
 
 
 # Command verbs that may be logged. The command string itself is never logged
@@ -43,7 +71,7 @@ class DsmAdmcWrapper:
         self._privilege = privilege
         self.executable = shutil.which("dsmadmc") or "dsmadmc"
 
-    def execute(self, command: str) -> Tuple[str, str, int]:
+    def execute(self, command: str, timeout: Optional[int] = None) -> Tuple[str, str, int]:
         """
         Execute a dsmadmc command.
 
@@ -57,8 +85,9 @@ class DsmAdmcWrapper:
         Returns (stdout, stderr, return_code).
         """
         delegated = current_execution_credentials.get()
+        effective_timeout = timeout if timeout is not None else DEFAULT_CLI_TIMEOUT
         if delegated:
-            return self.execute_silent(command, admin_id=delegated[0], password=delegated[1])
+            return self.execute_silent(command, admin_id=delegated[0], password=delegated[1], timeout=effective_timeout)
 
         if not self.config.validate():
             return "", "Configuration incomplete. Missing required credentials.", 1
@@ -102,42 +131,32 @@ class DsmAdmcWrapper:
                 "PASSWORDACCESS=GENERATE in dsm.sys to eliminate this exposure."
             )
 
-        args.extend(command.split())
+        args.extend(shlex.split(command, posix=False if os.name == "nt" else True))
 
         # Neither `args` (-PA=<password>) nor `command` (may embed a password)
         # is logged; only an allowlisted verb is.
         logger.info("Executing dsmadmc %s command", _loggable_verb(command))
 
         try:
-            try:
-                process = subprocess.run(
-                    args,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-            except subprocess.TimeoutExpired as e:
-                stdout = e.stdout.decode() if e.stdout else ""
-                stderr = e.stderr.decode() if e.stderr else ""
-                logger.error("Command timed out after 30 seconds")
-                return stdout, stderr or "Command execution timed out after 30 seconds", 124
+            stdout, stderr, retcode = _run_subprocess(args, timeout=effective_timeout)
+            if retcode == 124:
+                return stdout, stderr, retcode
 
-            if process.returncode == 0:
+            if retcode == 0:
                 logger.info(
                     "Command executed successfully. Output length: %d chars",
-                    len(process.stdout),
+                    len(stdout),
                 )
-                logger.debug("Command output: %s...", process.stdout[:500])
+                logger.debug("Command output: %s...", stdout[:500])
             else:
                 logger.error(
-                    "Command failed with return code %d", process.returncode
+                    "Command failed with return code %d", retcode
                 )
-                logger.error("Error output: %s", process.stderr)
-                if process.stdout:
-                    logger.debug("Stdout: %s", process.stdout)
+                logger.error("Error output: %s", stderr)
+                if stdout:
+                    logger.debug("Stdout: %s", stdout)
 
-            return process.stdout, process.stderr, process.returncode
+            return stdout, stderr, retcode
 
         except FileNotFoundError:
             logger.error("dsmadmc executable not found in PATH")
@@ -151,6 +170,7 @@ class DsmAdmcWrapper:
         command: str,
         admin_id: Optional[str] = None,
         password: Optional[str] = None,
+        timeout: Optional[int] = None,
     ) -> Tuple[str, str, int]:
         """
         INT-3 / CRED-2: Execute a dsmadmc command without logging the command string.
@@ -163,6 +183,7 @@ class DsmAdmcWrapper:
 
         Returns (stdout, stderr, return_code).
         """
+        effective_timeout = timeout if timeout is not None else DEFAULT_CLI_TIMEOUT
         if not (admin_id and password):
             delegated = current_execution_credentials.get()
             if delegated:
@@ -199,35 +220,48 @@ class DsmAdmcWrapper:
         sp_server_name = os.environ.get("SP_SERVER_NAME", "")
         if sp_server_name:
             args.append(f"-SE={sp_server_name}")
-        if not use_stash:
-            args.insert(4, f"-PA={effective_pwd}")
+        # SP_MCP_DELIVERY_MODE: "cli" (default/backward-compatible) or "macro" (hardened mode)
+        # In macro mode, temporary 0600 macro file is used to avoid command line password visibility
+        delivery_mode = os.environ.get("SP_MCP_DELIVERY_MODE", "cli").lower()
+        macro_path = None
 
-        args.extend(command.split())
+        if delivery_mode == "macro" and not use_stash and effective_pwd:
+            import tempfile
+            import stat
+            try:
+                # Create secure temporary macro file (mode 0600)
+                fd, macro_path = tempfile.mkstemp(prefix="sp_macro_", suffix=".mac")
+                # Write command and exit
+                with os.fdopen(fd, "w", encoding="utf-8") as mf:
+                    mf.write(f"{command}\n")
+                if hasattr(os, "chmod"):
+                    os.chmod(macro_path, stat.S_IRUSR | stat.S_IWUSR)
+                args.extend(["-MACRO=" + macro_path])
+            except Exception as e:
+                logger.warning("Could not create macro file, falling back to direct CLI: %s", e)
+                args.insert(4, f"-PA={effective_pwd}")
+                args.extend(shlex.split(command, posix=False if os.name == "nt" else True))
+        else:
+            if not use_stash and effective_pwd:
+                args.insert(4, f"-PA={effective_pwd}")
+            args.extend(shlex.split(command, posix=False if os.name == "nt" else True))
 
         # Intentionally NO logging of the command string — it may contain credentials
         logger.info(
             "Executing silent dsmadmc command (content not logged for security)"
         )
         try:
-            try:
-                process = subprocess.run(
-                    args,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-            except subprocess.TimeoutExpired as e:
-                stdout = e.stdout.decode() if e.stdout else ""
-                stderr = e.stderr.decode() if e.stderr else ""
-                return stdout, stderr or "Command execution timed out after 30 seconds", 124
-
-            return process.stdout, process.stderr, process.returncode
-
+            return _run_subprocess(args, timeout=effective_timeout)
         except FileNotFoundError:
             return "", "dsmadmc executable not found in PATH.", 127
         except Exception as e:
             return "", str(e), 1
+        finally:
+            if macro_path and os.path.exists(macro_path):
+                try:
+                    os.remove(macro_path)
+                except OSError:
+                    pass
 
 
 class DsmServWrapper:
@@ -252,7 +286,7 @@ class DsmServWrapper:
         if self.config.server_instance_dir:
             args.extend(["-i", self.config.server_instance_dir])
 
-        cmd_parts = command.split()
+        cmd_parts = shlex.split(command, posix=False if os.name == "nt" else True)
         args.extend(cmd_parts)
 
         # Like DsmAdmcWrapper.execute(): `args` may embed a secret, so only the
@@ -279,22 +313,7 @@ class DsmServWrapper:
                 logger.info("Executing offline %s command", verb)
                 run_args = args
 
-            try:
-                process = subprocess.run(
-                    run_args,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-            except subprocess.TimeoutExpired as e:
-                stdout = e.stdout.decode() if e.stdout else ""
-                stderr = e.stderr.decode() if e.stderr else ""
-                logger.error("Offline command timed out after 30 seconds")
-                return stdout, stderr or "Command execution timed out after 30 seconds", 124
-
-            return process.stdout, process.stderr, process.returncode
-
+            return _run_subprocess(run_args, timeout=30)
         except FileNotFoundError:
             return (
                 "",
@@ -319,7 +338,7 @@ class ServermonWrapper:
         """Return True when another servermon process is already running."""
         try:
             result = subprocess.run(
-                ["pgrep", "-f", "servermon"],
+                ["pgrep", "-x", "servermon"],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -377,8 +396,10 @@ class ServermonWrapper:
             latest_file = max(xml_files, key=os.path.getmtime)
             logger.info("Found latest servermon XML output: %s", latest_file)
 
+            # Cap file read at 5 MB to prevent memory exhaustion
+            max_bytes = 5 * 1024 * 1024
             with open(latest_file, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
+                content = f.read(max_bytes)
 
             return f"Using existing servermon diagnostics from: {latest_file}\n\n{content}"
 
@@ -436,22 +457,8 @@ class ServermonWrapper:
                 logger.info("Executing servermon command with %d argument(s)", len(args))
                 run_args = full_cmd
 
-            try:
-                process = subprocess.run(
-                    run_args,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-            except subprocess.TimeoutExpired as e:
-                stdout = e.stdout.decode() if e.stdout else ""
-                stderr = e.stderr.decode() if e.stderr else ""
-                logger.error("Servermon command timed out after 30 seconds")
-                return stdout, stderr or "Command execution timed out after 30 seconds", 124
-
-            return process.stdout, process.stderr, process.returncode
-
+            run_args = sudo_args if self.config.instance_user else full_cmd
+            return _run_subprocess(run_args, timeout=30)
         except FileNotFoundError:
             return (
                 "",
