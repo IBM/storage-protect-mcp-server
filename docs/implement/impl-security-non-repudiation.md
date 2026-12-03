@@ -64,7 +64,7 @@ finally:
 
 ### 2.3 NR-5: ISO 8601 UTC Timestamp Formatting
 
-In `setup_logging()` in `src/sp_mcp_server/mcp_factory.py`, formatters enforce UTC standard timestamps:
+In `setup_logging()` in `src/sp_mcp_server/mcp_factory.py`, formatters enforce UTC standard timestamps. `setup_logging()` is idempotent and is specified to be **called explicitly from each entry point** (after `secure_startup()`, before `create_mcp_server()`), not at module import, so that importing `mcp_factory` has no filesystem side effects. *Current source still runs `logger = setup_logging()` at import (`mcp_factory.py:278`); moving the call site is outstanding (R-8).*
 ```python
 detailed_formatter = logging.Formatter(
     '%(asctime)s - %(name)s - %(levelname)s - [%(filename)s:%(lineno)d] - %(message)s',

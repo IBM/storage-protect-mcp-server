@@ -13,7 +13,6 @@ class DefineClientAction(BaseCommand):
         return (
             "Define a **Node Action** (one-time schedule). Forces a node operation (e.g., backup) immediately or shortly.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- node_name (Required): The node name (or * for all).\n"
             "- action (Required): The action to perform (e.g., INCREMENTAL).\n"
             "**Output Parameters**:\n"

@@ -2,7 +2,7 @@ import os
 import logging
 import keyring
 from typing import Any, Dict, Optional
-from ..base import BaseCommand
+from ..base import BaseCommand, SPValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,16 @@ def _resolve_secret(secret_ref: str) -> str:
     return secret_ref
 
 
+def _check_resolved_secret(value: str, field: str) -> None:
+    """Resolved secrets are embedded inside double quotes: reject quotes and control characters."""
+    if '"' in value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise SPValidationError(field)
+
+
 class DefineConnection(BaseCommand):
+    # Secret references/values are validated after resolution (inside double quotes).
+    validate_password_argument = False
+
     @property
     def name(self) -> str:
         return "define_connection"
@@ -113,6 +122,8 @@ class DefineConnection(BaseCommand):
             password = _resolve_secret(arguments["password"])
         except ValueError as e:
             return f"Error: {e}"
+        _check_resolved_secret(identity, "identity")
+        _check_resolved_secret(password, "password")
 
         cmd = (
             f"DEFINE CONNECTION {arguments['connection_name']} "
@@ -129,13 +140,17 @@ class DefineConnection(BaseCommand):
             arguments["cloud_type"],
             arguments["bucket_name"],
         )
-        stdout, stderr, code = self.cli.execute_silent(cmd)
+        stdout, stderr, code = self.cli.execute_silent(
+            cmd, timeout=self.timeout_seconds, privilege=self.required_privilege
+        )
         if code != 0:
             return self._format_command_error("Error executing command:", stdout, stderr)
         return stdout
 
 
 class UpdateConnection(BaseCommand):
+    validate_password_argument = False
+
     @property
     def name(self) -> str:
         return "update_connection"
@@ -178,14 +193,19 @@ class UpdateConnection(BaseCommand):
                 password = _resolve_secret(arguments["password"])
             except ValueError as e:
                 return f"Error: {e}"
+            _check_resolved_secret(password, "password")
             cmd += f" PASSWORD=\"{password}\""
             logger.info(
                 "INT-3: Executing UPDATE CONNECTION %s [password resolved from secrets store]",
                 arguments["connection_name"],
             )
-            stdout, stderr, code = self.cli.execute_silent(cmd)
+            stdout, stderr, code = self.cli.execute_silent(
+                cmd, timeout=self.timeout_seconds, privilege=self.required_privilege
+            )
         else:
-            stdout, stderr, code = self.cli.execute(cmd)
+            stdout, stderr, code = self.cli.execute(
+                cmd, timeout=self.timeout_seconds, privilege=self.required_privilege
+            )
 
         if code != 0:
             return self._format_command_error("Error executing command:", stdout, stderr)

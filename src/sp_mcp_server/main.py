@@ -8,7 +8,8 @@ import argparse
 from .config import secure_startup
 # ─────────────────────────────────────────────────────────────────────────────
 
-from .mcp_factory import create_mcp_server, run_server
+from .cli_wrapper import _CredentialsUnavailable, startup_credential_check
+from .mcp_factory import create_mcp_server, run_server, setup_logging
 from .server_groups import (
     ISP_CLIENTS_CORE, ISP_CLIENTS_CONFIG,
     ISP_STORAGE_POOLS, ISP_STORAGE_HARDWARE, ISP_STORAGE_DEVICE,
@@ -71,6 +72,25 @@ def parse_args():
     # ─────────────────────────────────────────────────────────────────────────
     return parser.parse_args()
 
+def enforce_credential_delivery() -> None:
+    """CRED-2: refuse to start when the private credential directory is unusable.
+
+    Validates SP_MCP_CRED_DIR (a 0700 directory owned by this user, used for the per-call
+    -CREDENTIALSFILE and macro files) and removes stale secret files from a crashed run.
+    There is no -PA= fallback.
+    """
+    try:
+        startup_credential_check()
+    except _CredentialsUnavailable as exc:
+        logger.error(
+            "SECURITY [CRED-2]: credential delivery is unavailable: %s. "
+            "Check SP_MCP_CRED_DIR (must be a 0700 directory owned by this user). "
+            "Administrator passwords are never placed on the dsmadmc command line.",
+            exc,
+        )
+        sys.exit(1)
+
+
 async def main():
     args = parse_args()
     
@@ -94,7 +114,14 @@ async def main():
     allowed_modes = ["read-only"] if args.mode == "read-only" else ["full"]
     logger.info(f"Starting server in {args.mode} mode")
 
-    server = create_mcp_server("ibm-sp-mcp-server", tool_classes, allowed_modes=allowed_modes)
+    enforce_credential_delivery()
+
+    server = create_mcp_server(
+        "ibm-sp-mcp-server",
+        tool_classes,
+        allowed_modes=allowed_modes,
+        transport=args.transport,
+    )
 
     if args.transport == "http":
         # ── INT-2: HTTP/SSE transport with OIDC bearer auth ───────────────────
@@ -175,6 +202,7 @@ async def main():
 def main_sync():
     """Synchronous entry point for console_scripts."""
     secure_startup()
+    setup_logging()
     try:
         sys.exit(asyncio.run(main()) or 0)
     except KeyboardInterrupt:

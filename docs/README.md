@@ -41,5 +41,5 @@ This directory contains the complete documentation for the IBM Storage Protect M
 9. [`design/`](design/) — Security design specs per domain (network, credentials, access, policy, integrations, dynamic authentication, non-repudiation)
 10. [`implement/`](implement/) — Implementation specs per domain, tracing design decisions to source files
 11. [`traceability/traceability-matrix.md`](traceability/traceability-matrix.md) — End-to-end requirements traceability (55 security and operational requirements, all closed)
-12. [`traceability/gap-analysis.md`](traceability/gap-analysis.md) — Security gap status (all 55 requirements closed, 152 tests collected across 11 test modules)
+12. [`traceability/gap-analysis.md`](traceability/gap-analysis.md) — Security gap status (all 55 requirements closed, 431 tests collected across 15 test modules)
 13. [`traceability/audit-report.md`](traceability/audit-report.md) — Independent audit report (all findings remediated and verified)

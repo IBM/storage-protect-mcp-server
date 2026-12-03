@@ -15,6 +15,7 @@ import pytest
 from mcp.types import CallToolRequest, CallToolRequestParams
 
 from tests.fixtures import (
+    call_tool_handler,
     make_config_with_cred,
     make_system_cred_config,
     run_tool,
@@ -89,6 +90,85 @@ class TestEntryPointStartup:
             f"The following entry points do not call secure_startup(): {missing}. "
             "All main*.py files must import and invoke secure_startup() at startup."
         )
+
+    # ── C-9 / C-8: structural (AST) checks ───────────────────────────────────
+
+    @staticmethod
+    def _entry_point_trees():
+        import ast
+        import glob as _glob
+        import os
+
+        src_dir = os.path.normpath(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "sp_mcp_server")
+        )
+        paths = sorted(_glob.glob(os.path.join(src_dir, "main.py")) + _glob.glob(os.path.join(src_dir, "main_*.py")))
+        assert paths, f"No entry points found under {src_dir}"
+        for path in paths:
+            with open(path, "r", encoding="utf-8") as fh:
+                yield os.path.basename(path), ast.parse(fh.read())
+
+    @staticmethod
+    def _call_name(stmt):
+        import ast
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name):
+            return stmt.value.func.id
+        return None
+
+    def test_all_main_entry_points_call_secure_startup_first(self):
+        import ast
+
+        offenders = []
+        for name, tree in self._entry_point_trees():
+            fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main_sync"), None)
+            assert fn is not None, f"{name} has no main_sync()"
+            body = [s for s in fn.body
+                    if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]  # skip docstring
+            if self._call_name(body[0]) != "secure_startup":
+                offenders.append(name)
+        assert offenders == [], f"secure_startup() must be the first statement of main_sync(): {offenders}"
+
+    def test_entry_points_call_setup_logging_after_secure_startup(self):
+        import ast
+
+        offenders = []
+        for name, tree in self._entry_point_trees():
+            fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main_sync")
+            body = [s for s in fn.body
+                    if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+            if [self._call_name(body[0]), self._call_name(body[1])] != ["secure_startup", "setup_logging"]:
+                offenders.append(name)
+        assert offenders == [], f"main_sync() must call secure_startup() then setup_logging(): {offenders}"
+
+    def test_all_main_entry_points_have_async_main_and_defined_names(self):
+        import ast
+
+        offenders = []
+        for name, tree in self._entry_point_trees():
+            if not any(isinstance(n, ast.AsyncFunctionDef) and n.name == "main" for n in tree.body):
+                offenders.append(f"{name}: main() is not async")
+            bound = set()
+            for n in tree.body:
+                if isinstance(n, (ast.Import, ast.ImportFrom)):
+                    bound.update((a.asname or a.name).split(".")[0] for a in n.names)
+                elif isinstance(n, ast.Assign):
+                    bound.update(t.id for t in n.targets if isinstance(t, ast.Name))
+            for needed in ("sys", "logger"):
+                if needed not in bound:
+                    offenders.append(f"{name}: '{needed}' is not bound at module level")
+        assert offenders == [], offenders
+
+    def test_importing_mcp_factory_creates_no_log_handlers(self):
+        """C-8: module import must not attach handlers; only setup_logging() does."""
+        import subprocess
+        import sys
+
+        code = (
+            "import logging; from sp_mcp_server import mcp_factory;"
+            "print(sum(1 for h in logging.getLogger().handlers if getattr(h,'_sp_mcp_handler',False)))"
+        )
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+        assert out.stdout.strip() == "0"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -262,7 +342,7 @@ class TestTargetServerBinding:
         )
         current_session_id.set(lease.session_id)
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         req = CallToolRequest(
             method="tools/call",
             params=CallToolRequestParams(
@@ -296,7 +376,7 @@ class TestTargetServerBinding:
         )
         current_session_id.set(lease.session_id)
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         req = CallToolRequest(
             method="tools/call",
             params=CallToolRequestParams(
@@ -325,7 +405,7 @@ class TestTargetServerBinding:
         )
         current_session_id.set(lease.session_id)
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         req = CallToolRequest(
             method="tools/call",
             params=CallToolRequestParams(

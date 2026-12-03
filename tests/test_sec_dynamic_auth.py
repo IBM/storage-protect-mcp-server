@@ -25,6 +25,7 @@ import pytest
 from mcp.types import CallToolRequest, CallToolRequestParams, CallToolResult, TextContent
 
 from tests.fixtures import (
+    call_tool_handler,
     make_config_with_cred,
     run_tool,
     first_text,
@@ -147,7 +148,7 @@ class TestDynamicAuthentication:
             config=cfg,
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         req = CallToolRequest(
             method="tools/call",
             params=CallToolRequestParams(
@@ -180,7 +181,7 @@ class TestDynamicAuthentication:
             config=cfg,
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         with patch.object(DeleteAdmin, "execute", return_value="Admin deleted"):
             req = CallToolRequest(
                 method="tools/call",
@@ -191,9 +192,9 @@ class TestDynamicAuthentication:
 
             async def _run_and_check():
                 server_result = await handler(req)
-                assert isinstance(server_result.root, CallToolResult)
-                assert len(server_result.root.content) == 1
-                block = server_result.root.content[0]
+                assert isinstance(server_result, CallToolResult)
+                assert len(server_result.content) == 1
+                block = server_result.content[0]
                 assert isinstance(block, TextContent)
                 assert block.text == "Admin deleted"
                 assert current_audit_user.get() == DELEGATED_USER_2
@@ -229,7 +230,7 @@ class TestDynamicAuthentication:
             admc_cli=admc,
             config=cfg,
         )
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         req = CallToolRequest(
             method="tools/call",
             params=CallToolRequestParams(
@@ -247,15 +248,17 @@ class TestDynamicAuthentication:
 
 class TestDelegatedSubprocess:
     """
-    AUD-02 — Verify that delegated session credentials are passed as -ID= / -PA=
-    arguments to the subprocess, and that current_execution_credentials is cleared
-    after each tool call in both the success and exception paths.
+    AUD-02 — Verify that delegated session credentials reach dsmadmc through a
+    per-call -CREDENTIALSFILE (never -ID= / -PA=), and that
+    current_execution_credentials is cleared after each tool call in both the
+    success and exception paths.
     """
 
     def test_delegated_credentials_passed_to_subprocess(self):
         """
-        DAUTH-5a: When current_execution_credentials is set, DsmAdmcWrapper.execute()
-        must include -ID=<user> and -PA=<pass> in the subprocess.run args.
+        DAUTH-5a / CRED-2: When current_execution_credentials is set,
+        DsmAdmcWrapper.execute() must pass -CREDENTIALSFILE=<path> to the subprocess
+        and keep both the ID and the password out of its arguments.
         """
         import subprocess
         from sp_mcp_server.cli_wrapper import DsmAdmcWrapper, current_execution_credentials
@@ -293,12 +296,12 @@ class TestDelegatedSubprocess:
             with patch("subprocess.run", side_effect=fake_run):
                 wrapper.execute("QUERY STATUS")
 
-            assert any(a.startswith(f"-ID={DELEGATED_USER}") for a in captured_args), (
-                f"-ID={DELEGATED_USER} not found in subprocess args: {captured_args}"
+            assert any(a.startswith("-CREDENTIALSFILE=") for a in captured_args), (
+                f"-CREDENTIALSFILE= not found in subprocess args: {captured_args}"
             )
-            assert any(a.startswith(f"-PA={DELEGATED_PASS}") for a in captured_args), (
-                f"-PA={DELEGATED_PASS} not found in subprocess args: {captured_args}"
-            )
+            assert not any(a.startswith(("-ID=", "-PA=", "-PASSWORD")) for a in captured_args)
+            joined = " ".join(captured_args)
+            assert DELEGATED_USER not in joined and DELEGATED_PASS not in joined
         finally:
             current_execution_credentials.reset(token)
 
@@ -325,7 +328,7 @@ class TestDelegatedSubprocess:
             config=cfg,
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         with patch.object(DeleteAdmin, "execute", return_value="Admin deleted"):
             req = CallToolRequest(
                 method="tools/call",
@@ -365,7 +368,7 @@ class TestDelegatedSubprocess:
             config=cfg,
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         with patch.object(DeleteAdmin, "execute", side_effect=RuntimeError("boom")):
             req = CallToolRequest(
                 method="tools/call",
@@ -414,7 +417,7 @@ class TestOIDCAuthorization:
         from sp_mcp_server.mcp_factory import current_request_privilege
         from sp_mcp_server.commands.system.admin import DeleteAdmin
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         req = CallToolRequest(
             method="tools/call",
             params=CallToolRequestParams(
@@ -472,7 +475,7 @@ class TestOIDCAuthorization:
             config=cfg,
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         req = CallToolRequest(
             method="tools/call",
             params=CallToolRequestParams(
@@ -492,18 +495,17 @@ class TestOIDCAuthorization:
         A token with an unrecognized scope should resolve to 'any' privilege,
         which must deny a system-privilege tool.
         """
-        from sp_mcp_server.http_server import SCOPE_PRIVILEGE_MAP, _privilege_rank
+        from sp_mcp_server.http_server import SCOPE_PRIVILEGE_MAP
 
         unknown_scope = "mcp:nonexistent"
         assert unknown_scope not in SCOPE_PRIVILEGE_MAP
 
-        scopes = [unknown_scope]
-        privilege = "any"
-        for scope_claim in scopes:
+        granted = {"any"}
+        for scope_claim in [unknown_scope]:
             tier = SCOPE_PRIVILEGE_MAP.get(scope_claim)
-            if tier and _privilege_rank(tier) > _privilege_rank(privilege):
-                privilege = tier
-        assert privilege == "any", f"Expected 'any' for unknown scope, got '{privilege}'"
+            if tier:
+                granted.add(tier)
+        assert granted == {"any"}, f"Expected only 'any' for unknown scope, got {granted}"
 
         server = self._make_server_with_system_tool(monkeypatch)
         payload = json.loads(first_text(self._call_tool(server, "any")))
@@ -556,7 +558,7 @@ class TestMultiClientDynamicAuthIsolation:
             admc_cli=admc,
             config=cfg,
         )
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
 
         # Client B sends a tool request from conn_2 with bob_oidc identity and no session arg
         tok_user = current_audit_user.set("bob_oidc")
@@ -611,7 +613,7 @@ class TestMultiClientDynamicAuthIsolation:
             admc_cli=admc,
             config=cfg,
         )
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
 
         # Client B attempts to use Client A's session ID explicitly
         tok_user = current_audit_user.set("bob_oidc")
@@ -715,7 +717,7 @@ class TestMultiClientDynamicAuthIsolation:
             admc_cli=admc,
             config=cfg,
         )
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
 
         admc.execute.return_value = (SP_OUTPUT_SCRATCHPAD_OK, "", 0)
 
@@ -792,7 +794,7 @@ class TestMultiClientDynamicAuthIsolation:
             admc_cli=admc,
             config=cfg,
         )
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
 
         # Task 1: Human admin authenticates in first interaction turn
         async def turn_1():
@@ -806,7 +808,7 @@ class TestMultiClientDynamicAuthIsolation:
             return await handler(req)
 
         t1_res = await asyncio.create_task(turn_1())
-        t1_payload = json.loads(t1_res.root.content[0].text)
+        t1_payload = json.loads(t1_res.content[0].text)
         assert t1_payload["success"] is True
         assert t1_payload["username"] == "dyn_admin"
         sid = t1_payload["session_id"]
@@ -825,8 +827,8 @@ class TestMultiClientDynamicAuthIsolation:
                 return await handler(req)
 
         t2_res = await asyncio.create_task(turn_2())
-        assert isinstance(t2_res.root, CallToolResult)
-        assert t2_res.root.content[0].text == "Admin target deleted"
+        assert isinstance(t2_res, CallToolResult)
+        assert t2_res.content[0].text == "Admin target deleted"
 
     @pytest.mark.asyncio
     async def test_stdio_reauthentication_supersedes_prior_lease(self, monkeypatch):
@@ -850,7 +852,7 @@ class TestMultiClientDynamicAuthIsolation:
             admc_cli=admc,
             config=cfg,
         )
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
 
         # Mint Lease 1: Alice (Storage privilege)
         lease_alice = global_session_manager.create_session(
@@ -894,7 +896,7 @@ class TestMultiClientDynamicAuthIsolation:
                 return await handler(req)
 
         res = await asyncio.create_task(run_tool_turn())
-        assert res.root.content[0].text == "Deleted by Bob"
+        assert res.content[0].text == "Deleted by Bob"
         assert captured_cred == ("bob_sp", "bob_password")
 
     def test_sse_cross_user_post_rejected_with_403(self):
@@ -942,63 +944,25 @@ class TestMultiClientDynamicAuthIsolation:
         finally:
             remove_stream_owner(stream_sid)
 
-    def test_sse_legitimate_post_accepted_with_202(self):
+    @pytest.mark.asyncio
+    async def test_sse_legitimate_post_accepted_with_202(self):
         """
         DAUTH-11: Legitimate stream owner POST to matching stream UUID is accepted with HTTP 202.
+        The stream is opened through the real SDK transport (no private SDK state is touched).
         """
-        from starlette.testclient import TestClient
-        from unittest.mock import MagicMock, AsyncMock
-        import uuid
-        from sp_mcp_server.http_server import (
-            create_http_app,
-            record_stream_owner,
-            remove_stream_owner,
-            OIDCBearerMiddleware,
+        from sp_mcp_server.http_server import create_http_app
+        from tests.sse_helpers import (
+            AUDIENCE, ISSUER, FakeMCPServer, SSEClient, claims, jwt_patches, post_message,
         )
 
-        mock_server = MagicMock()
-        app = create_http_app(mock_server, "https://login.example.com", "test-aud")
-
-        async def mock_get_jwks(self):
-            self._jwks_uri = "https://login.example.com/jwks"
-            return {"keys": []}
-
-        stream_uuid = uuid.UUID("a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d")
-        mock_writer = AsyncMock()
-
-        mcp_mount = next(r for r in app.routes if getattr(r, "path", None) == "/mcp")
-        msg_mount = next(r for r in mcp_mount.routes if getattr(r, "path", None) == "/messages")
-
-        transport = None
-        for cell in (msg_mount.app.__closure__ or []):
-            if hasattr(cell.cell_contents, "_read_stream_writers"):
-                transport = cell.cell_contents
-                break
-
-        assert transport is not None
-        transport._read_stream_writers[stream_uuid] = mock_writer
-
-        record_stream_owner(str(stream_uuid), "alice_oidc_sub")
-        try:
-            client = TestClient(app, raise_server_exceptions=False)
-            with patch.object(OIDCBearerMiddleware, "_get_jwks", mock_get_jwks):
-                with patch("jwt.PyJWKClient.get_signing_key_from_jwt"):
-                    with patch("jwt.decode", return_value={
-                        "sub": "alice_oidc_sub",
-                        "scope": "mcp:system",
-                        "exp": 9999999999,
-                        "iat": 1000000000,
-                    }):
-                        resp = client.post(
-                            f"/mcp/messages?session_id={stream_uuid.hex}",
-                            headers={"Authorization": "Bearer alice_token"},
-                            json={"jsonrpc": "2.0", "method": "ping", "id": 1},
-                        )
-
-            assert resp.status_code == 202
-        finally:
-            transport._read_stream_writers.pop(stream_uuid, None)
-            remove_stream_owner(str(stream_uuid))
+        app = create_http_app(FakeMCPServer(), ISSUER, AUDIENCE)
+        with jwt_patches({"alice_token": claims("alice_oidc_sub", "mcp:system")}):
+            client = await SSEClient(app, "alice_token").open()
+            try:
+                status, _ = await post_message(app, "alice_token", client.session_id)
+                assert status == 202
+            finally:
+                await client.close()
 
     @pytest.mark.asyncio
     async def test_cross_transport_stdio_leak_blocked(self, monkeypatch):
@@ -1029,7 +993,7 @@ class TestMultiClientDynamicAuthIsolation:
             admc_cli=admc,
             config=cfg,
         )
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
 
         # 1. Unauthenticated network connection (has conn_id from SSE transport, but no session)
         tok_conn = current_connection_id.set("conn_sse_net_100")
@@ -1042,7 +1006,7 @@ class TestMultiClientDynamicAuthIsolation:
                 ),
             )
             res1 = await handler(req)
-            payload1 = json.loads(res1.root.content[0].text)
+            payload1 = json.loads(res1.content[0].text)
             # Must trigger dynamic auth challenge and NOT inherit the stdio lease
             assert payload1.get("is_error") is True
             assert payload1.get("error_type") == "AUTHENTICATION_REQUIRED"
@@ -1056,7 +1020,7 @@ class TestMultiClientDynamicAuthIsolation:
                 ),
             )
             res2 = await handler(req_idor)
-            payload2 = json.loads(res2.root.content[0].text)
+            payload2 = json.loads(res2.content[0].text)
             assert payload2.get("is_error") is True
             assert payload2.get("error_type") == "AUTHORIZATION_DENIED"
             assert "Cross-transport session access denied" in payload2.get("message", "")

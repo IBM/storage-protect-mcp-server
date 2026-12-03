@@ -51,6 +51,38 @@ if sys.platform == "win32":
 
 import pytest
 
+# C-10c: plain `pytest` must work without allure-pytest installed.  Two modules use
+# allure decorators at import time, so provide a no-op shim when the package is absent.
+try:
+    import allure  # noqa: F401
+except ImportError:
+    import types
+
+    def _noop(*_a, **_k):
+        return lambda f: f
+
+    _shim = types.ModuleType("allure")
+    for _n in ("epic", "feature", "story", "title", "severity", "issue", "step", "description"):
+        setattr(_shim, _n, _noop)
+    _shim.severity_level = types.SimpleNamespace(
+        BLOCKER="blocker", CRITICAL="critical", NORMAL="normal", MINOR="minor", TRIVIAL="trivial"
+    )
+    sys.modules["allure"] = _shim
+
+
+@pytest.fixture(autouse=True)
+def _cred_delivery_env(tmp_path, monkeypatch):
+    """CRED-2: give the wrapper a private credential directory (never the real runtime dir)."""
+    import os
+
+    from sp_mcp_server import cli_wrapper
+
+    cred_dir = tmp_path / "sp-mcp-cred"
+    cred_dir.mkdir()
+    os.chmod(cred_dir, 0o700)
+    monkeypatch.setenv("SP_MCP_CRED_DIR", str(cred_dir))
+    yield
+
 
 def pytest_collection_modifyitems(config, items):
     if sys.platform == "win32":

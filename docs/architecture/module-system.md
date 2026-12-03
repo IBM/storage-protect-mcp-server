@@ -49,7 +49,7 @@ graph LR
 | MCP Tool Name | Command Class | Required Privilege | IBM Storage Protect Command | Description & Scope |
 | :--- | :--- | :---: | :--- | :--- |
 | `authenticate_session` | `AuthenticateSession` | `any` | `QUERY STATUS` / `QUERY ADMIN <admin>` (silent) | Authenticates an interactive user session dynamically with SP admin credentials; mints an ephemeral in-memory lease binding caller OIDC identity (`oidc_subject`) and transport connection (`connection_id`), and binds request-scoped `current_session_id` and `current_audit_user` ContextVars (DAUTH-10). |
-| `logout_session` | `LogoutSession` | `any` | *(session manager only — no SP command)* | Explicitly revokes an ephemeral session lease with anti-IDOR caller ownership verification, zeros the in-memory credential (`SessionLease.password`), and clears request-scoped context variables (AUD-08, DAUTH-10). |
+| `logout_session` | `LogoutSession` | `any` | *(session manager only — no SP command)* | Explicitly revokes an ephemeral session lease with anti-IDOR caller ownership verification, drops the in-memory credential reference (`SessionLease.password` set to `None`; best-effort, Python cannot guarantee memory wiping), and clears request-scoped context variables (AUD-08, DAUTH-10). |
 | `define_admin` | `DefineAdmin` | `system` | `REGISTER ADMIN <admin> <pwd> [CONTACT=...]` | Creates a new administrator account. Pre-validates password length against `MINPWLENGTH` and executes silently. |
 | `update_user` | `UpdateUser` | `system` | `UPDATE ADMIN <user> [PASSWORD=...] [CONTACT=...]` | Updates administrator account attributes. Uses silent execution if a new password is provided. |
 | `delete_admin` | `DeleteAdmin` | `system` | `REMOVE ADMIN <admin>` | Deletes an administrator account. |

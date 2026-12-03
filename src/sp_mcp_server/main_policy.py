@@ -2,7 +2,7 @@ import asyncio
 import sys
 import logging
 from .config import secure_startup
-from .mcp_factory import create_mcp_server, run_server
+from .mcp_factory import create_mcp_server, run_server, setup_logging
 from .server_groups import ISP_POLICIES_LIFECYCLE, ISP_POLICIES_MANAGEMENT
 
 # ── CRED-3 / RG-2: permission check and dotenv loading ───────────────────────
@@ -20,6 +20,7 @@ async def main():
 def main_sync():
     """Synchronous entry point for console scripts."""
     secure_startup()
+    setup_logging()
     try:
         sys.exit(asyncio.run(main()) or 0)
     except KeyboardInterrupt:

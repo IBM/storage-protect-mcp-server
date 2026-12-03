@@ -43,6 +43,7 @@ from sp_mcp_server.mcp_factory import (
 from sp_mcp_server.commands.system.admin import DeleteAdmin
 from sp_mcp_server.commands.system.server import QueryServerStatus
 from tests.fixtures import (
+    call_tool_handler,
     ADMIN_NAME_TARGET_NODE,
     SP_OUTPUT_PRIVILEGE_SYSTEM,
     SP_OUTPUT_SESSION_STRICT_TLS13,
@@ -136,7 +137,7 @@ class TestOAuth2SSESessionBinding:
             auth_model="oidc",
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         current_connection_id.set(stream_id)
 
         try:
@@ -198,7 +199,7 @@ class TestOAuth2SSESessionBinding:
             auth_model="oidc",
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         current_connection_id.set(stream_id)
 
         try:
@@ -262,11 +263,14 @@ class TestOAuth2SSESessionBinding:
 
         assert resp.status_code == 200
         assert "user" in captured_scope
+        from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
         user_info = captured_scope["user"]
-        assert user_info["sub"] == "alice_sub"
-        assert user_info["privilege"] == "operator"
-        assert user_info["exp"] == test_exp
-        assert user_info["auth_model"] == "oidc"
+        assert isinstance(user_info, AuthenticatedUser)
+        assert user_info.access_token.subject == "alice_sub"
+        assert user_info.access_token.token == ""  # the raw bearer token is never stored
+        assert user_info.access_token.expires_at == int(test_exp)
+        assert captured_scope["state"]["mcp_privileges"] == frozenset({"any", "operator"})
 
         assert captured_scope["state"]["mcp_subject"] == "alice_sub"
         assert captured_scope["state"]["mcp_privilege"] == "operator"
@@ -275,67 +279,38 @@ class TestOAuth2SSESessionBinding:
     @allure.story("OA-8 / Live POST Context Synchronization")
     @allure.title("TC-OA8-04: Guarded POST synchronizes live SSESessionContext with incoming token claims")
     @allure.severity(allure.severity_level.CRITICAL)
-    def test_guarded_post_updates_sse_session_context(self):
+    @pytest.mark.asyncio
+    async def test_guarded_post_updates_sse_session_context(self):
         """
         TC-OA8-04: Verify that a valid POST to /mcp/messages updates the live
         SSESessionContext with incoming token's updated privilege and exp claims.
         """
-        mock_server = MagicMock()
-        app = create_http_app(mock_server, "https://login.example.com", "test-aud")
-
-        async def mock_get_jwks(self):
-            self._jwks_uri = "https://login.example.com/jwks"
-            return {"keys": []}
-
-        stream_uuid = uuid.UUID("11223344-5566-7788-99aa-bbccddeeff00")
-        mock_writer = AsyncMock()
-
-        mcp_mount = next(r for r in app.routes if getattr(r, "path", None) == "/mcp")
-        msg_mount = next(r for r in mcp_mount.routes if getattr(r, "path", None) == "/messages")
-
-        transport = None
-        for cell in (msg_mount.app.__closure__ or []):
-            if hasattr(cell.cell_contents, "_read_stream_writers"):
-                transport = cell.cell_contents
-                break
-
-        assert transport is not None
-        transport._read_stream_writers[stream_uuid] = mock_writer
-
-        now = time.time()
-        # Initial registration with 'operator' and 1 hour exp
-        register_sse_session_context(
-            stream_id=str(stream_uuid),
-            owner_sub="alice_oidc_sub",
-            privilege="operator",
-            exp=now + 3600,
+        from tests.sse_helpers import (
+            AUDIENCE, ISSUER, FakeMCPServer, SSEClient, claims, jwt_patches, post_message,
         )
 
-        try:
-            client = TestClient(app, raise_server_exceptions=False)
-            updated_exp = now + 7200
-            with patch.object(OIDCBearerMiddleware, "_get_jwks", mock_get_jwks):
-                with patch("jwt.PyJWKClient.get_signing_key_from_jwt"):
-                    with patch("jwt.decode", return_value={
-                        "sub": "alice_oidc_sub",
-                        "scope": "mcp:system",
-                        "exp": updated_exp,
-                        "iat": now,
-                    }):
-                        resp = client.post(
-                            f"/mcp/messages?session_id={stream_uuid}",
-                            headers={"Authorization": "Bearer alice_token_system"},
-                            json={"jsonrpc": "2.0", "method": "tools/call", "params": {}, "id": 1},
-                        )
+        app = create_http_app(FakeMCPServer(), ISSUER, AUDIENCE)
+        now = time.time()
+        updated_exp = now + 7200
+        with jwt_patches({
+            "t_open": claims("alice_oidc_sub", "mcp:operator", exp=now + 3600),
+            "t_post": claims("alice_oidc_sub", "mcp:system", exp=updated_exp),
+        }):
+            client = await SSEClient(app, "t_open").open()
+            try:
+                ctx = get_sse_session_context(client.session_id)
+                assert ctx.active_privilege == "operator"
 
-            assert resp.status_code == 202
-            # Context must now reflect escalated privilege and updated exp
-            ctx = get_sse_session_context(str(stream_uuid))
-            assert ctx is not None
-            assert ctx.active_privilege == "system"
-            assert ctx.active_exp == updated_exp
-        finally:
-            remove_stream_owner(str(stream_uuid))
+                status, _ = await post_message(app, "t_post", client.session_id)
+                assert status == 202
+                # Context must now reflect escalated privilege and updated exp
+                ctx = get_sse_session_context(client.session_id)
+                assert ctx is not None
+                assert ctx.active_privilege == "system"
+                assert "system" in ctx.privileges()
+                assert ctx.active_exp == updated_exp
+            finally:
+                await client.close()
 
     @allure.story("DAUTH-10 / Context Isolation")
     @allure.title("TC-OA8-05: Clean reset of all task-local execution ContextVars")

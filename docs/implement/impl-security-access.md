@@ -34,13 +34,16 @@ Add a `required_privilege` property with a default of `"any"` to all three base 
 ```python
 # src/sp_mcp_server/commands/base.py
 
-# ── Privilege hierarchy (narrowest → broadest) ───────────────────────────
-# 'any'      — any registered admin (no specific privilege class needed)
-# 'operator' — requires SP Operator privilege class
-# 'storage'  — requires SP Storage privilege class
-# 'policy'   — requires SP Policy privilege class
-# 'system'   — requires SP System privilege class (highest)
-PRIVILEGE_TIERS = ("any", "operator", "storage", "policy", "system")
+# ── Privilege vocabulary ─────────────────────────────────────────────────
+# The tier names, the satisfaction relation and privilege_satisfies() are
+# defined ONCE in config.py. base.py must not redefine them.
+#   'any'      — any registered admin (no specific privilege class needed)
+#   'operator' — requires SP Operator privilege class
+#   'storage'  — requires SP Storage privilege class
+#   'policy'   — requires SP Policy privilege class
+#   'system'   — requires SP System privilege class (satisfies every tier)
+# policy / storage / operator are mutually independent (not a ladder).
+from ..config import PRIVILEGE_TIERS, PRIVILEGE_SATISFIES, privilege_satisfies  # noqa: F401
 
 
 class BaseCommand(ABC):
@@ -77,6 +80,9 @@ class BaseCommand(ABC):
         return "any"
 
     # ── explicit read-only property ──────────────────────────────────────
+    # Declared by each concrete class. Default False (treated as mutating).
+    # Must NOT be inferred from the tool name or from required_privilege.
+    # The same default MUST exist on BaseOfflineCommand and BaseServermonCommand.
     @property
     def is_read_only(self) -> bool:
         """Explicit classification. Subclasses override to True for read-only query operations."""
@@ -127,6 +133,15 @@ class BaseOfflineCommand(ABC):
         """Offline commands require system privilege by default."""
         return "system"
 
+    @property
+    def is_read_only(self) -> bool:
+        """Default False; non-mutating offline queries (e.g. QueryOfflineDBSpace) override to True."""
+        return False
+
+    @property
+    def tool_type(self) -> str:
+        return "read-only" if self.is_read_only else "destructive"
+
     def _execute_utility(self, command: str) -> str:
         stdout, stderr, code = self.cli.execute(command)
         if code != 0:
@@ -166,6 +181,15 @@ class BaseServermonCommand(ABC):
         """Servermon commands require at least operator privilege."""
         return "operator"
 
+    @property
+    def is_read_only(self) -> bool:
+        """Default False; non-mutating monitoring commands override to True."""
+        return False
+
+    @property
+    def tool_type(self) -> str:
+        return "read-only" if self.is_read_only else "destructive"
+
     def _execute_servermon(self, args: List[str]) -> str:
         stdout, stderr, code = self.cli.execute(args)
         if code != 0:
@@ -189,66 +213,36 @@ This section describes service-account mode. It does not yet implement authoriza
 
 **File**: [`src/sp_mcp_server/mcp_factory.py`](../../src/sp_mcp_server/mcp_factory.py)
 
-Add a `_parse_sp_privilege()` helper and call it in `create_mcp_server()` to determine the effective privilege tier of the loaded service account. Register only tools whose `required_privilege` the account satisfies.
+Call the single shared `parse_sp_privileges()` helper from `create_mcp_server()` to determine the privilege **classes** held by the loaded service account, then register only tools whose `required_privilege` any held class satisfies.
+
+#### Shared privilege parser (single implementation)
+
+`parse_sp_privileges(stdout) -> frozenset[str]` lives in one module (for example `src/sp_mcp_server/privileges.py`) and is the **only** privilege parser. `mcp_factory` (startup/ACC-2) and `commands/system/auth.py` (`authenticate_session`) both import it. The private `_parse_sp_privilege()` (factory) and `_parse_privileges()` (auth) are removed. A CI check greps `src/` for a second definition.
+
+Specification:
+
+1. **Preferred source (position-independent).** Run
+   `SELECT admin_name, system_priv, policy_priv, storage_priv, operator_priv FROM admins WHERE upper(admin_name)=upper('<id>')`
+   (the id is validated with `validate_sp_identifier`; see SEC-INJECT in [`impl-security-policy.md`](impl-security-policy.md)). Column order is fixed by the select list, so no `QUERY ADMIN` column index is used. `system_priv`, `policy_priv` and `storage_priv` are documented `ADMINS` columns; **confirm `operator_priv` on a live server** (`SELECT colname FROM columns WHERE tabname='ADMINS'`) before relying on it.
+2. **Fallback.** If the `SELECT` form is unavailable, parse `QUERY ADMIN … FORMAT=DETAILED` by **field label** (`System Privilege:`, …). Column indexes into `-DATAONLY=YES -COMMAdelimited` output must not be used until the real column order has been captured from a live server and committed as a fixture.
+3. **Grant rule.** A value of `YES` or `INCLUDED WITH SYSTEM` grants that class. `system` is granted only by the System column. System implies all other classes via `PRIVILEGE_SATISFIES`, applied in exactly one place.
+4. **Unparseable output** yields `frozenset({"any"})` and a startup `WARNING` that the account was parsed as least-privileged. It never yields a higher tier.
+5. **Return type is a set.** `policy`, `storage` and `operator` are independent, so an administrator holding `storage` + `operator` registers both tool families.
+
+Required fixtures (`tests/fixtures.py`): captured real output, with SP server version in the header, for system admin, policy-only, storage-only, operator-only, storage+operator, `any` (no classes) and locked admin, each in verbose and `-DATAONLY=YES -COMMAdelimited` form. A table-driven test runs every fixture through `parse_sp_privileges()`.
 
 ```python
 # src/sp_mcp_server/mcp_factory.py
 
-from .commands.base import PRIVILEGE_TIERS
-
-# ── Privilege satisfaction table ─────────────────────────────────────────
-# A 'system' account satisfies all privilege tiers.
-# A 'storage' account satisfies 'storage' and 'any', but NOT 'policy' or 'system'.
-_PRIVILEGE_SATISFIES: Dict[str, set] = {
-    "system":   {"system", "policy", "storage", "operator", "any"},
-    "policy":   {"policy", "any"},
-    "storage":  {"storage", "any"},
-    "operator": {"operator", "any"},
-    "any":      {"any"},
-}
-
-
-def _parse_sp_privilege(query_admin_stdout: str) -> str:
-    """
-    ACC-2: Parse the privilege class from QUERY ADMIN <name> output.
-    Handles both FORMAT=DETAILED keywords and raw comma-delimited CSV rows.
-    Returns the broadest privilege tier the account holds.
-    """
-    upper = (query_admin_stdout or "").upper()
-    privileges = {"any"}
-
-    # 1. Verbose FORMAT=DETAILED keyword format
-    if "SYSTEM PRIVILEGE: YES" in upper:
-        return "system"
-    if "POLICY PRIVILEGE: YES" in upper:
-        privileges.add("policy")
-    if "STORAGE PRIVILEGE: YES" in upper:
-        privileges.add("storage")
-    if "OPERATOR PRIVILEGE: YES" in upper:
-        privileges.add("operator")
-
-    # 2. Comma-delimited CSV format (dsmadmc -DATAONLY=YES -COMMAdelimited)
-    for line in upper.splitlines():
-        fields = [f.strip() for f in line.split(",")]
-        if len(fields) >= 6 and fields[5] == "YES":
-            return "system"
-        if len(fields) >= 11 and ("INCLUDED WITH SYSTEM" in fields[10] or fields[10] == "YES"):
-            privileges.add("policy")
-        if len(fields) >= 12 and ("INCLUDED WITH SYSTEM" in fields[11] or fields[11] == "YES"):
-            privileges.add("storage")
-        if len(fields) >= 13 and ("INCLUDED WITH SYSTEM" in fields[12] or fields[12] == "YES"):
-            privileges.add("operator")
-
-    for tier in ["system", "policy", "storage", "operator", "any"]:
-        if tier in privileges:
-            return tier
-    return "any"
+from .config import PRIVILEGE_TIERS, PRIVILEGE_SATISFIES, privilege_satisfies
+from .privileges import parse_sp_privileges   # frozenset[str]
 
 
 def create_mcp_server(
     server_name: str,
     tool_classes: List[Any],
-    allowed_modes: List[str] = None
+    allowed_modes: List[str] = None,
+    transport: str = "stdio",          # "stdio" | "http"; supplied by the entry point
 ):
     config = load_config()
 
@@ -259,32 +253,30 @@ def create_mcp_server(
     # NET-1: session security check (see impl-security-network.md)
     _validate_session_security(admc_cli, config)
 
-    # ── ACC-2: determine account privilege tier ──────────────────────────
+    # ── ACC-2: determine account privilege classes ───────────────────────
     auth_mode = os.environ.get("SP_MCP_AUTH_MODE", "service_account").lower()
     if auth_mode == "dynamic":
         # In dynamic mode, human admins authenticate at runtime; do not filter tools at startup
         satisfies = {"system", "policy", "storage", "operator", "any"}
+        account_privilege = "dynamic"
     else:
-        cred = config.credential_for("system")
-        account_id = cred.admin_id if cred else config.admin_id
-        account_privilege = "any"
-        if account_id:
-            stdout, _, code = admc_cli.execute(f"QUERY ADMIN {account_id} FORMAT=DETAILED")
-            if code == 0:
-                account_privilege = _parse_sp_privilege(stdout)
-            else:
-                logger.warning(
-                    "ACC-2: Could not determine SP privilege for '%s'. Defaulting to 'any'.",
-                    account_id
-                )
-        satisfies = _PRIVILEGE_SATISFIES.get(account_privilege, {"any"})
-        account_privilege = "any"
+        # Discovery runs once per DISTINCT configured service account (not once per
+        # tier): with narrowest-satisfying credential selection (CRED-1) the same
+        # account can be returned for several tiers. The registered tool set is the
+        # union of what each configured account satisfies.
+        held: set = set()
+        for account_id in config.distinct_service_account_ids():
+            classes = _discover_classes(admc_cli, account_id)   # uses parse_sp_privileges()
+            held |= classes
+        satisfies = set()
+        for cls in held or {"any"}:
+            satisfies |= PRIVILEGE_SATISFIES.get(cls, {"any"})
+        account_privilege = ",".join(sorted(held or {"any"}))
 
-    satisfies = _PRIVILEGE_SATISFIES.get(account_privilege, {"any"})
     logger.info(
-        "ACC-2: Account '%s' has SP privilege '%s'. "
+        "ACC-2: Service account(s) hold SP privilege classes '%s'. "
         "Will register tools requiring: %s",
-        config.admin_id, account_privilege, satisfies
+        account_privilege, satisfies
     )
     # ────────────────────────────────────────────────────────────────────
 
@@ -304,6 +296,8 @@ def create_mcp_server(
                 continue
 
             # ── ACC-2: privilege gate ────────────────────────────────────
+            # A tool class without required_privilege is NOT silently 'any'
+            # in the final design; the base classes always define it.
             tool_priv = getattr(inst, "required_privilege", "any")
             if tool_priv not in satisfies:
                 logger.debug(
@@ -314,9 +308,11 @@ def create_mcp_server(
                 continue
             # ────────────────────────────────────────────────────────────
 
-            # Legacy --mode filter (kept for backward compatibility)
+            # Legacy --mode filter (kept for backward compatibility).
+            # tool_type derives solely from is_read_only. There is NO fallback to
+            # "read-only" for a class lacking the attribute: it counts as mutating.
             if allowed_modes and "full" not in allowed_modes:
-                if inst.tool_type not in allowed_modes:
+                if getattr(inst, "tool_type", "destructive") not in allowed_modes:
                     continue
 
             commands[inst.name] = inst
@@ -329,18 +325,22 @@ def create_mcp_server(
         len(commands), account_privilege
     )
 
-    # ── Rest of existing MCP server setup unchanged ──────────────────────
-    server = Server(server_name)
-
-    @server.list_tools()
-    async def handle_list_tools() -> list[Tool]:
-        return [
-            Tool(name=cmd.name, description=cmd.description, inputSchema=cmd.args_schema)
+    # ── MCP server setup (mcp 2.x: handlers are constructor arguments) ──────
+    async def handle_list_tools(ctx, params) -> ListToolsResult:
+        return ListToolsResult(tools=[
+            Tool(name=cmd.name, description=cmd.description, input_schema=cmd.args_schema)
             for cmd in commands.values()
-        ]
+        ])
 
-    @server.call_tool()
-    async def handle_call_tool(name: str, arguments: dict | None):
+    async def handle_call_tool(ctx, params) -> CallToolResult:
+        # Wrapper: any exception becomes an isError result; body below is `_call_tool`.
+        try:
+            return CallToolResult(content=await _call_tool(params.name, params.arguments))
+        except Exception as e:
+            return CallToolResult(content=[TextContent(type="text", text=str(e))], isError=True)
+
+    async def _call_tool(name: str, arguments: dict | None):
+        # mcp 2.x does not validate `arguments` against the advertised schema: do it here.
         if name not in commands:
             raise ValueError(f"Unknown tool: {name}")
         cmd = commands[name]
@@ -366,7 +366,17 @@ def create_mcp_server(
         if effective_privilege is None:
             effective_privilege = current_request_privilege.get()
 
-        if effective_privilege and not _privilege_satisfies(effective_privilege, tool_privilege):
+        # Fail closed on the network transport. `transport` is the explicit argument
+        # of create_mcp_server(); it is NOT read from ServerConfig (which has no such
+        # field), otherwise this branch could never fire.
+        if transport == "http" and effective_privilege is None:
+            return [TextContent(type="text", text=json.dumps({
+                "is_error": True,
+                "error_type": "AUTHORIZATION_DENIED",
+                "message": "Missing OIDC authorization claims for request.",
+            }))]
+
+        if effective_privilege and not privilege_satisfies(effective_privilege, tool_privilege):
             return [TextContent(type="text", text=json.dumps({
                 "is_error": True,
                 "error_type": "AUTHORIZATION_DENIED",
@@ -380,8 +390,12 @@ def create_mcp_server(
             logger.error("Error executing tool %s: %s", name, e)
             return [TextContent(type="text", text=f"Error: {e}")]
 
-    return server
+    return Server(server_name, on_list_tools=handle_list_tools, on_call_tool=handle_call_tool)
 ```
+
+> **Transport wiring.** Only `main.py` knows `args.transport`; it calls `create_mcp_server(..., transport=args.transport)`. All `main_*.py` micro-server entry points use the default `"stdio"` and are therefore stdio-only. A test (`test_http_transport_without_privilege_context_is_denied`) must use a real `"http"` transport value.
+>
+> **Token scopes.** A token with several scopes grants the *set* of corresponding tiers; `effective_privilege` is evaluated with `privilege_satisfies` over that set. `http_server._privilege_rank` is removed.
 
 ### Registration behaviour by account tier
 
@@ -529,7 +543,21 @@ def required_privilege(self) -> str:
 # BaseOfflineCommand already defaults required_privilege = "system"
 # BaseServermonCommand already defaults required_privilege = "operator"
 # Override in subclasses only if a narrower privilege is appropriate.
+# Both also default is_read_only = False (see ACC-1).
 ```
+
+#### `is_read_only` annotation
+
+`required_privilege` and `is_read_only` are independent. Every concrete class declares `is_read_only = True` only if all of its code paths issue `QUERY` / `SELECT` / `SHOW` / `HELP`-class commands.
+
+| Class | `required_privilege` | `is_read_only` | Note |
+|-------|---------------------|----------------|------|
+| `Query*` (online) | per mapping above | `True` | explicit override on each class; not inferred from the name |
+| `QueryOfflineDBSpace`, `QueryOfflineLog` | `"system"` | `True` | non-mutating, but privilege is `system` |
+| `WithdrawPendingCommand` | `"any"` | **`False`** | issues `WITHDRAW PENDINGCMD`; `any` privilege must not imply read-only |
+| `AuthenticateSession`, `LogoutSession` | `"any"` | documented exception | touch only server-local session state; read-only mode must still expose `authenticate_session` for dynamic auth. Declare explicitly and record in the allow-list |
+
+CI classification test (`tests/test_tool_classification.py`): instantiate every registered tool class and fail if (a) `is_read_only` is `True` and the `execute()` source can emit a non-query verb (verbs listed in `cli_wrapper._LOGGABLE_VERBS`), or (b) a class overrides `is_read_only = True` while not in the committed allow-list of read-only classes. The allow-list is generated once for all tool classes and then maintained.
 
 ---
 
@@ -548,7 +576,7 @@ def execute(self, command: str) -> Tuple[str, str, int]:
     args = [self.executable]
     if self.config.server_instance_dir:
         args.extend(["-i", self.config.server_instance_dir])
-    args.extend(command.split())
+    args.extend(shlex.split(command))
 
     try:
         if self.config.instance_user:
@@ -565,7 +593,7 @@ def execute(self, command: str) -> Tuple[str, str, int]:
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=30
+                timeout=DEFAULT_CLI_TIMEOUT  # offline wrappers do not yet accept a per-command timeout
             )
         else:
             logger.warning(
@@ -577,7 +605,7 @@ def execute(self, command: str) -> Tuple[str, str, int]:
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=30
+                timeout=DEFAULT_CLI_TIMEOUT
             )
         return process.stdout, process.stderr, process.returncode
 
@@ -592,6 +620,8 @@ def execute(self, command: str) -> Tuple[str, str, int]:
 ```
 
 Apply the identical change to `ServermonWrapper.execute()`.
+
+> **Timeout note (R-8).** `DEFAULT_CLI_TIMEOUT` (30 s) is the default, not a fixed contract. `DsmAdmcWrapper.execute()` / `execute_silent()` accept a `timeout` argument that `BaseCommand.timeout_seconds` supplies; `DsmServWrapper` and `ServermonWrapper` currently hard-code 30 s and must be given the same parameter before long-running offline or diagnostic commands can override it.
 
 ### `sudoers` rule (deploy on SP server)
 
@@ -618,7 +648,9 @@ sudo -u tsmsvr01 /opt/tivoli/tsm/server/bin/dsmserv -? 2>&1 | head -3
 ## Required Follow-Up Verification
 
 - [ ] Add call-time dynamic-session privilege allow/deny tests.
-- [ ] Add OIDC scope-to-tool allow/deny tests.
+- [ ] Add OIDC scope-to-tool allow/deny tests (including a token with both `mcp:policy` and `mcp:storage`).
+- [ ] Capture real `QUERY ADMIN` / `SELECT … FROM admins` output from a live SP server and commit the parser fixtures (ACC-2).
+- [ ] Add the `is_read_only` CI classification test (ACC-3).
 - [ ] Verify that the execution credential context matches the authorized context.
 - [ ] Re-run the complete suite in an installed, dependency-complete environment.
 
@@ -637,15 +669,18 @@ print('ACC-1 OK: required_privilege present on all base classes')
 
 # ACC-2: tool registration is narrowed by privilege tier
 python3 -c "
-from sp_mcp_server.mcp_factory import _PRIVILEGE_SATISFIES, _parse_sp_privilege
+from sp_mcp_server.config import PRIVILEGE_SATISFIES
+from sp_mcp_server.privileges import parse_sp_privileges
 # system satisfies everything
-assert 'storage' in _PRIVILEGE_SATISFIES['system']
-# storage does not satisfy system
-assert 'system' not in _PRIVILEGE_SATISFIES['storage']
+assert 'storage' in PRIVILEGE_SATISFIES['system']
+# storage does not satisfy system, policy or operator
+assert PRIVILEGE_SATISFIES['storage'] == {'storage', 'any'}
 # any only satisfies any
-assert _PRIVILEGE_SATISFIES['any'] == {'any'}
+assert PRIVILEGE_SATISFIES['any'] == {'any'}
 print('ACC-2 OK: privilege satisfaction table correct')
 "
+# ACC-2: exactly one privilege parser exists
+test "$(grep -rEn 'def (_parse_sp_privilege|_parse_privileges|parse_sp_privileges)' src/ | wc -l)" -eq 1 && echo 'ACC-2 OK: single parser'
 
 # ACC-3: spot-check command annotations
 python3 -c "

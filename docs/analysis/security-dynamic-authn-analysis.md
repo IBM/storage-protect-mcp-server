@@ -98,7 +98,7 @@ sequenceDiagram
         User->>AI: Enters username & password
         AI->>MCP: call_tool("authenticate_session", {username: "admin1", password: "...", server: "tsm01"})
         Note over MCP: Execute masked validation query
-        MCP->>SP: dsmadmc -ID=admin1 -PA=*** "QUERY STATUS"
+        MCP->>SP: dsmadmc -CREDENTIALSFILE=<0600 temp file> "QUERY STATUS"
         SP-->>MCP: ANR0000I Authenticated
         Note over MCP: Generate short-lived session token (TTL=15m)
         MCP-->>AI: Authentication successful (session established)
@@ -160,7 +160,7 @@ When authentication or step-up verification is required, the tool responds with 
 * **Execution & Verification**:
   1. Resolves the target session ID from arguments, task context variable (`current_session_id`), or transport connection mapping.
   2. Performs anti-IDOR caller ownership validation: verifies that the session belongs to the calling OIDC subject before revoking. Cross-client revocation attempts are rejected with `AUTHORIZATION_DENIED`.
-  3. Calls `SessionManager.revoke_session()`, which immediately zeroes `SessionLease.password` (AUD-08) and removes the lease from in-memory cache.
+  3. Calls `SessionManager.revoke_session()`, which immediately drops the `SessionLease.password` reference (AUD-08, best-effort — Python cannot guarantee memory wiping) and removes the lease from in-memory cache.
   4. Clears active context variables (`current_session_id`, `current_audit_user`).
 
 ---
@@ -179,7 +179,7 @@ When authentication or step-up verification is required, the tool responds with 
 | **8** | **MCP Server** | Validates via `dsmadmc execute_silent()`, caches lease with `oidc_subject` & `connection_id`, sets contextvars. | Zero-trace credential verification, connection-scoped lease. |
 | **9** | **AI Agent** | Retries original administrative tool call automatically. | Seamless execution resumption. |
 | **10** | **MCP Server** | Verifies OIDC subject (`DAUTH-10`), target server (`DAUTH-7`), tool privilege; emits compound audit (`POL-4`/`NR-1`). | Dual-identity attribution: `oidc_user` + `sp_admin`. |
-| **11** | **User** | Concludes session and calls `logout_session()`. | Session revoked, credentials zeroed in memory (AUD-08). |
+| **11** | **User** | Concludes session and calls `logout_session()`. | Session revoked, credential reference dropped (AUD-08, best-effort). |
 
 ---
 
@@ -194,7 +194,7 @@ When authentication or step-up verification is required, the tool responds with 
 2. **Zero-Trace Credential Handling (AUD-08)**:
    - All credential validation commands use [`DsmAdmcWrapper.execute_silent()`](../../src/sp_mcp_server/cli_wrapper.py). The command string and credentials are never written to any log handler.
    - `SessionLease.password` is set to `None` on every removal path — `revoke_session()`, expiry in `get_session()`, bulk `cleanup_expired()`, and `clear()` at shutdown.
-   - The `logout_session` tool provides user-initiated revocation, zeroing the credential immediately.
+   - The `logout_session` tool provides user-initiated revocation, releasing the credential reference immediately (best-effort).
 
 3. **Dual-Identity Compound Audit Trail (POL-4 / NR-1)**:
    - In dynamic authentication mode, every state-changing command emits a compound audit entry binding both the calling OIDC user and the delegated Storage Protect administrator ID:
@@ -232,7 +232,7 @@ When authentication or step-up verification is required, the tool responds with 
 | Credential context cleanup after call (DAUTH-5b) | ✅ | ✅ |
 | `RLock` synchronized SessionManager (DAUTH-6) | ✅ | ✅ |
 | `target_server` binding to execution (DAUTH-7) | ✅ | ✅ |
-| `SessionLease.password` zeroed on all removal paths (AUD-08) | ✅ | ✅ |
+| `SessionLease.password` released (set to `None`) on all removal paths (AUD-08) | ✅ | ✅ |
 | `logout_session` explicit revocation tool (AUD-08) | ✅ | ✅ |
 | Per-scope OIDC privilege mapping and rejection (AUD-03) | ✅ | ✅ |
 | Multi-client transport isolation (DAUTH-10) | ✅ | ✅ |

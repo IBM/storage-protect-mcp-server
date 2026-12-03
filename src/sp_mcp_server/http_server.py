@@ -20,13 +20,18 @@ References:
 """
 
 import os
+import re
 import time
 import uuid
 import asyncio
 import logging
 from dataclasses import dataclass
 from threading import RLock
-from typing import Optional, Set
+from typing import Callable, FrozenSet, Iterable, Optional, Set
+
+import anyio
+
+from .config import PRIVILEGE_TIERS
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +52,17 @@ class SSESessionContext:
     active_auth_model: str
     created_at: float
     last_post_at: float
+    # C-2: authoritative, set-valued privileges (a token may carry several scopes).
+    # active_privilege is the single highest tier and is for display/audit only.
+    active_privileges: FrozenSet[str] = frozenset()
+
+    def privileges(self) -> FrozenSet[str]:
+        """Privilege classes to authorise against (never the display string alone)."""
+        return self.active_privileges or frozenset({self.active_privilege})
+
+
+def _as_privilege_set(privilege: str, privileges: Optional[Iterable[str]]) -> FrozenSet[str]:
+    return frozenset(privileges) if privileges else frozenset({privilege})
 
 
 _sse_stream_owners: dict[str, str] = {}
@@ -60,23 +76,23 @@ def record_stream_owner(
     privilege: str = "any",
     exp: float = 0.0,
     auth_model: str = "oidc",
+    privileges: Optional[Iterable[str]] = None,
 ) -> bool:
     """DAUTH-11 & OA-8: Register the authenticated OIDC subject and initial session context for an active SSE stream.
-    
-    Refuses to overwrite an existing owner mapping for the stream if it belongs to a different subject.
+
+    Register-once: a stream that already has an owner is never re-registered, not even by the
+    same subject (that would let a caller overwrite the live privilege/expiry context).
+    Returns False when the registration is refused.
     """
     with _sse_owners_lock:
         raw_sid = str(session_id).strip()
         norm_sid = _normalize_sid(raw_sid)
-        
-        # Guard against reassignment/hijacking
+
         existing_owner = _sse_stream_owners.get(raw_sid) or _sse_stream_owners.get(norm_sid)
-        if existing_owner is not None and existing_owner != oidc_subject:
+        if existing_owner is not None:
             logger.warning(
-                "SECURITY: Attempted reassignment of stream %s (owner %s) to %s rejected.",
+                "SECURITY: stream %s already registered; re-registration refused.",
                 raw_sid,
-                existing_owner,
-                oidc_subject,
             )
             return False
 
@@ -89,6 +105,7 @@ def record_stream_owner(
             active_auth_model=auth_model,
             created_at=now,
             last_post_at=now,
+            active_privileges=_as_privilege_set(privilege, privileges),
         )
         _sse_stream_owners[raw_sid] = oidc_subject
         _sse_stream_owners[norm_sid] = oidc_subject
@@ -103,9 +120,10 @@ def register_sse_session_context(
     privilege: str = "any",
     exp: float = 0.0,
     auth_model: str = "oidc",
+    privileges: Optional[Iterable[str]] = None,
 ) -> Optional[SSESessionContext]:
     """OA-8: Register active live authorization context for an SSE stream."""
-    record_stream_owner(stream_id, owner_sub, privilege, exp, auth_model)
+    record_stream_owner(stream_id, owner_sub, privilege, exp, auth_model, privileges=privileges)
     return get_sse_session_context(stream_id)
 
 
@@ -114,6 +132,7 @@ def update_sse_session_context(
     privilege: str,
     exp: float,
     auth_model: str = "oidc",
+    privileges: Optional[Iterable[str]] = None,
 ) -> Optional[SSESessionContext]:
     """OA-8: Dynamically update active privilege and expiration for an active SSE stream from incoming POST claims."""
     with _sse_owners_lock:
@@ -122,6 +141,7 @@ def update_sse_session_context(
         ctx = _sse_session_contexts.get(raw_sid) or _sse_session_contexts.get(norm_sid)
         if ctx:
             ctx.active_privilege = privilege
+            ctx.active_privileges = _as_privilege_set(privilege, privileges)
             ctx.active_exp = exp
             ctx.active_auth_model = auth_model
             ctx.last_post_at = time.time()
@@ -164,9 +184,116 @@ SCOPE_PRIVILEGE_MAP = {
 }
 
 
-def _privilege_rank(p: str) -> int:
-    order = {"any": 0, "operator": 1, "storage": 2, "policy": 3, "system": 4}
-    return order.get(p, 0)
+def _build_scope_user(token_sub: str, payload: dict, scopes: list, token_exp: float):
+    """
+    C-1(c): present the caller to the MCP SDK as an ``AuthenticatedUser`` so the SDK's own
+    SSE session-owner check (404 on principal mismatch) engages as defence in depth.
+
+    The raw bearer token is never stored.  Returns None when the installed SDK does not
+    provide the required types (the registry in this module remains authoritative).
+    """
+    try:
+        from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+        from mcp.server.auth.provider import AccessToken
+        return AuthenticatedUser(AccessToken(
+            token="",
+            client_id=str(payload.get("azp", token_sub)),
+            scopes=list(scopes),
+            expires_at=int(token_exp) or None,
+            subject=token_sub,
+            claims=payload,
+        ))
+    except Exception as exc:  # ImportError, pydantic ValidationError on older SDKs
+        logger.warning("C-1: SDK AuthenticatedUser unavailable (%s); relying on stream-owner registry.", exc)
+        return None
+
+
+# ── C-1: per-connection owner binding ────────────────────────────────────────
+_ENDPOINT_RE = re.compile(rb"event:\s*endpoint\r?\ndata:\s*\S*?session_id=([0-9a-fA-F]{32})")
+_ENDPOINT_PREFIX_LIMIT = 4096
+_ENDPOINT_WAIT_SECONDS = 5
+
+
+class _NoopResponse:
+    """Returned after the SSE response has already been written by the transport."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        return None
+
+
+class _OwnerBindingSend:
+    """
+    Per-connection ASGI ``send`` wrapper: binds ``session_id -> caller`` *before* the client
+    can learn the id, by observing the SDK's ``endpoint`` event.
+
+    The response start is held back until the stream is bound, so a refused or unbindable
+    stream is answered with a clean 403 instead of an open, ownerless event stream.
+    """
+
+    def __init__(self, send, bind: Callable[[str], bool]):
+        self._send = send
+        self._bind = bind
+        self._buf = b""
+        self._pending_start = None
+        self._responded = False
+        self.bound: Optional[str] = None
+        self.failed = False
+        self.ready = anyio.Event()  # set once bound OR failed
+
+    async def refuse(self, status: int = 403) -> None:
+        """Answer the client with an error if nothing has been forwarded yet."""
+        self.failed = True
+        self.ready.set()
+        if self._responded:
+            return
+        self._responded = True
+        self._pending_start = None
+        body = b'{"error":"forbidden","message":"SSE stream could not be bound to the authenticated user."}'
+        await self._send({
+            "type": "http.response.start",
+            "status": status,
+            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+        })
+        await self._send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, message) -> None:
+        if self.failed:
+            return
+        if self.bound is not None:
+            await self._send(message)
+            return
+
+        if message["type"] == "http.response.start":
+            self._pending_start = message  # hold until the stream is bound
+            return
+
+        if message["type"] == "http.response.body":
+            self._buf += message.get("body", b"")
+            m = _ENDPOINT_RE.search(self._buf)
+            if m:
+                sid = m.group(1).decode()
+                if not self._bind(sid):  # register-once; False -> refuse
+                    await self.refuse()
+                    return
+                self.bound = sid
+                self.ready.set()
+                self._responded = True
+                if self._pending_start is not None:
+                    await self._send(self._pending_start)
+                    self._pending_start = None
+                await self._send({
+                    "type": "http.response.body",
+                    "body": self._buf,
+                    "more_body": message.get("more_body", False),
+                })
+                self._buf = b""
+                return
+            if len(self._buf) > _ENDPOINT_PREFIX_LIMIT:
+                await self.refuse()
+                return
+            return  # partial prefix: keep buffering, forward nothing yet
+
+        await self._send(message)
 
 
 class OIDCBearerMiddleware:
@@ -282,16 +409,20 @@ class OIDCBearerMiddleware:
         else:
             scopes = str(raw_scopes).split()
 
-        privilege = "any"
+        # C-2(b): a token may carry several scopes; keep the full set (authoritative) and the
+        # highest tier (display only).
+        granted: Set[str] = {"any"}
         for scope_claim in scopes:
             tier = SCOPE_PRIVILEGE_MAP.get(scope_claim)
-            if tier and _privilege_rank(tier) > _privilege_rank(privilege):
-                privilege = tier
+            if tier:
+                granted.add(tier)
+        privileges = frozenset(granted)
+        privilege = max(granted, key=PRIVILEGE_TIERS.index)
 
         token_exp = float(payload.get("exp", 0.0))
         token_sub = payload.get("sub", "unknown")
 
-        scope["user"] = {
+        scope["user"] = _build_scope_user(token_sub, payload, scopes, token_exp) or {
             "sub": token_sub,
             "privilege": privilege,
             "exp": token_exp,
@@ -299,6 +430,7 @@ class OIDCBearerMiddleware:
         }
         scope["state"] = scope.get("state", {})
         scope["state"]["mcp_privilege"] = privilege
+        scope["state"]["mcp_privileges"] = privileges
         scope["state"]["mcp_subject"]   = token_sub
         scope["state"]["mcp_exp"]       = token_exp
 
@@ -307,9 +439,13 @@ class OIDCBearerMiddleware:
             token_sub, privilege, scopes,
         )
 
-        from .mcp_factory import current_audit_user, current_request_privilege, current_connection_id
+        from .mcp_factory import (
+            current_audit_user, current_request_privilege, current_request_privileges,
+            current_connection_id,
+        )
         user_ctx = current_audit_user.set(token_sub)
         privilege_ctx = current_request_privilege.set(privilege)
+        privileges_ctx = current_request_privileges.set(privileges)
 
         # DAUTH-10: Extract transport connection ID from query parameters if present
         conn_id = None
@@ -327,6 +463,7 @@ class OIDCBearerMiddleware:
         finally:
             if conn_ctx:
                 current_connection_id.reset(conn_ctx)
+            current_request_privileges.reset(privileges_ctx)
             current_request_privilege.reset(privilege_ctx)
             current_audit_user.reset(user_ctx)
 
@@ -343,47 +480,58 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str):
     from starlette.applications import Starlette
     from starlette.routing import Route, Mount
     from starlette.requests import Request
-    from starlette.responses import JSONResponse
+    from starlette.responses import JSONResponse, Response
     from mcp.server.sse import SseServerTransport
     from .mcp_factory import current_connection_id
 
+    _transport_holder: dict = {}
+
     sse_transport = SseServerTransport("messages")
+    # Exposed so tests/diagnostics can reach the transport without scanning closures.
+    _transport_holder["transport"] = sse_transport
 
     async def handle_sse(request: Request):
-        # DAUTH-10 & DAUTH-11 & OA-8: Bind connection identifier and register stream ownership & session context
-        caller_sub = request.scope.get("state", {}).get("mcp_subject", "unknown")
-        caller_priv = request.scope.get("state", {}).get("mcp_privilege", "any")
-        caller_exp = float(request.scope.get("state", {}).get("mcp_exp", 0.0))
-        
-        # Do not allow query params to establish unauthenticated stream bindings
-        # We track streams as they are opened by the SSE transport
-        before_keys = set(sse_transport._read_stream_writers.keys())
-        registered_keys = []
+        # DAUTH-10 & DAUTH-11 & OA-8: bind the stream to the authenticated caller at the moment
+        # the SDK announces the session id (the `endpoint` event), per connection, with no
+        # shared-state diffing (C-1).
+        st = request.scope.get("state", {})
+        sub = st.get("mcp_subject")
+        priv = st.get("mcp_privilege", "any")
+        privs = st.get("mcp_privileges")
+        exp = float(st.get("mcp_exp", 0.0))
+        if not sub:
+            return Response(status_code=401)  # no authenticated principal -> never open a stream
 
+        def bind(sid: str) -> bool:
+            return record_stream_owner(sid, sub, priv, exp, privileges=privs)
+
+        send = _OwnerBindingSend(request._send, bind)
         try:
-            async with sse_transport.connect_sse(
-                request.scope, request.receive, request._send
-            ) as streams:
-                new_keys = set(sse_transport._read_stream_writers.keys()) - before_keys
-                for k in new_keys:
-                    k_str = str(k)
-                    k_hex = k.hex if hasattr(k, "hex") else k_str
-                    record_stream_owner(k_str, caller_sub, caller_priv, caller_exp)
-                    record_stream_owner(k_hex, caller_sub, caller_priv, caller_exp)
-                    registered_keys.extend([k_str, k_hex])
-
-                if new_keys:
-                    first_k = next(iter(new_keys))
-                    current_connection_id.set(str(first_k))
-
-                await mcp_server.run(
-                    streams[0],
-                    streams[1],
-                    mcp_server.create_initialization_options(),
-                )
+            with anyio.CancelScope() as scope_guard:
+                async with sse_transport.connect_sse(request.scope, request.receive, send) as streams:
+                    with anyio.move_on_after(_ENDPOINT_WAIT_SECONDS):
+                        await send.ready.wait()
+                    if send.bound is None:
+                        # Fail closed: never serve a stream that was not registered.
+                        logger.error("SECURITY (DAUTH-11): SSE stream could not be bound to its owner; closing.")
+                        await send.refuse()
+                        # The caller owns these stream ends; close them since run() never will.
+                        await streams[0].aclose()
+                        await streams[1].aclose()
+                        scope_guard.cancel()
+                        return _NoopResponse()
+                    # Set in THIS task so mcp_server.run (and the per-message tasks it starts)
+                    # inherit it; a ContextVar set inside the SDK's child task is not visible here.
+                    current_connection_id.set(send.bound)
+                    await mcp_server.run(
+                        streams[0],
+                        streams[1],
+                        mcp_server.create_initialization_options(),
+                    )
         finally:
-            for k in registered_keys:
-                remove_stream_owner(k)
+            if send.bound:
+                remove_stream_owner(send.bound)
+        return _NoopResponse()
 
     async def guarded_post_messages(scope, receive, send):
         """
@@ -406,6 +554,7 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str):
 
         caller_sub = scope.get("state", {}).get("mcp_subject", "unknown")
         caller_priv = scope.get("state", {}).get("mcp_privilege", "any")
+        caller_privs = scope.get("state", {}).get("mcp_privileges")
         caller_exp = float(scope.get("state", {}).get("mcp_exp", 0.0))
 
         if not target_sid:
@@ -452,6 +601,7 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str):
             privilege=caller_priv,
             exp=caller_exp,
             auth_model="oidc",
+            privileges=caller_privs,
         )
 
         await sse_transport.handle_post_message(scope, receive, send)
@@ -494,4 +644,5 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str):
         issuer=oidc_issuer,
         audience=oidc_audience,
     )
+    app.state.sse_transport = _transport_holder["transport"]
     return app

@@ -134,7 +134,7 @@ Verify credentials and SP server connectivity. stderr: ANR2034E ...
 
 ```bash
 # 1. Test connectivity directly
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 
 # 2. If connectivity fails, check the port
 nc -zv your-sp-server.example.com 1500
@@ -365,7 +365,7 @@ The `DEFINE SCRATCHPADENTRY MCP_AUDIT ...` command failed. Possible causes:
 
 ```bash
 # Test directly
-dsmadmc -id=mcp-svc-system -pa=<password> \
+dsmadmc -id=mcp-svc-system \
   "DEFINE SCRATCHPADENTRY TEST_WRITE DESCRIPTION=\"audit-test\""
 ```
 
@@ -692,7 +692,7 @@ cat $DSM_CONFIG | grep PASSWORDACCESS
 
 # Populate the stash (use the SERVERNAME from this host's dsm.sys)
 export DSM_CONFIG=/opt/sp-mcp-server/config/dsm.sys
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 
 # Verify stash works without -PA=
 dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
@@ -706,11 +706,11 @@ On the control host. The stash for all SP servers lives in `~mcp-runner/.tsm/` k
 export DSM_CONFIG=/opt/sp-mcp/config/dsm.sys
 
 # Populate for the affected SP server stanza (e.g. SP_SPSVR01)
-dsmadmc -id=mcp-svc-readonly  -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-operator  -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-storage   -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-policy    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-readonly -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-operator -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-storage -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-policy -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 
 # Verify stash works without -PA=
 dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
@@ -740,7 +740,7 @@ grep TCPSERVERADDRESS /opt/sp-mcp-server/.env
 nc -zv localhost 1500
 
 # 3. Test dsmadmc directly
-dsmadmc -id=mcp-svc-system -pa=<password> \
+dsmadmc -id=mcp-svc-system \
         -tcpserveraddress=localhost -tcpport=1500 "QUERY STATUS"
 ```
 
@@ -756,7 +756,7 @@ nc -zv spsvr01.corp.example.com 1500
 # If this fails: open TCP 1500 from the control host to that SP server
 
 # 3. Test dsmadmc from the control host explicitly
-dsmadmc -id=mcp-svc-system -pa=<password> \
+dsmadmc -id=mcp-svc-system \
         -tcpserveraddress=spsvr01.corp.example.com \
         -tcpport=1500 "QUERY STATUS"
 
@@ -863,11 +863,11 @@ Check the output for `SECURITY [CRED-3]`, `SECURITY [NET-1]`, or `SECURITY [RG-1
 ```bash
 rm -rf ~mcp-runner/.tsm/
 export DSM_CONFIG=/opt/sp-mcp-server/config/dsm.sys
-dsmadmc -id=mcp-svc-readonly  -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-operator  -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-storage   -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-policy    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-readonly -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-operator -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-storage -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-policy -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 ```
 
 **Remediation — Topology B:**
@@ -877,8 +877,8 @@ dsmadmc -id=mcp-svc-system    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
 rm -rf ~mcp-runner/.tsm/
 export DSM_CONFIG=/opt/sp-mcp/config/dsm.sys
 # Repopulate for each stanza
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SPSVR02 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR02 "QUERY STATUS"
 # Repeat for all five accounts × all SP server stanzas
 ```
 
@@ -978,7 +978,7 @@ The provided username or password was rejected by the IBM Storage Protect server
 ### Remediation
 1. Check administrator status and lock state on the SP server:
    ```
-   dsmadmc -id=admin -pa=<admin_pass> "QUERY ADMIN <username> FORMAT=DETAILED"
+   dsmadmc -id=admin "QUERY ADMIN <username> FORMAT=DETAILED"
    ```
 2. If the administrator is locked:
    ```

@@ -1,10 +1,21 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery, YES_NO
+
+# C-10b: a foreground (WAIT=YES) volume definition can legitimately run longer than
+# the default; this is a policy value, not derived from Storage Protect documentation.
+DEFINE_VOLUME_WAIT_TIMEOUT = 600
+
 
 class DefineVolume(BaseCommand):
     @property
     def name(self) -> str:
         return "define_volume"
+
+    def timeout_for(self, arguments: Dict[str, Any]) -> int:
+        """Longer timeout only for the foreground path (wait == YES)."""
+        if str(arguments.get("wait", "")).upper() == "YES":
+            return DEFINE_VOLUME_WAIT_TIMEOUT
+        return self.timeout_seconds
 
     @property
     def required_privilege(self) -> str:
@@ -45,8 +56,7 @@ class DefineVolume(BaseCommand):
                     "description": "Number of volumes to create in one step (1-256). If > 1, formatsize is also required."
                 },
                 "wait": {
-                    "type": "string",
-                    "enum": ["YES", "NO"],
+                    **YES_NO,
                     "description": "YES = foreground operation, NO = background (default when formatsize is specified)."
                 }
             },
@@ -63,7 +73,7 @@ class DefineVolume(BaseCommand):
             cmd += f" NUMBEROFVOLUMES={arguments['numberofvolumes']}"
         if arguments.get("wait"):
             cmd += f" WAIT={arguments['wait']}"
-        return self._execute_simple_query(cmd)
+        return self._execute_simple_query(cmd, timeout=self.timeout_for(arguments))
 
 class UpdateVolume(BaseCommand):
     @property
@@ -160,7 +170,7 @@ class DeleteVolume(BaseCommand):
         if arguments.get("discard_data"): cmd += f" DISCARDDATA={arguments['discard_data']}"
         return self._execute_simple_query(cmd)
 
-class QueryMediaVolume(BaseCommand):
+class QueryMediaVolume(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_media_volume"
@@ -207,7 +217,7 @@ class QueryMediaVolume(BaseCommand):
             
         return self._execute_simple_query(cmd)
 
-class QueryVolumeHistory(BaseCommand):
+class QueryVolumeHistory(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_volume_history"
@@ -220,7 +230,6 @@ class QueryVolumeHistory(BaseCommand):
         return (
             "- Description: Display historical records of sequential volume usage (e.g., Database Backups).\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- type (Optional): Type of history to query (e.g., DBBACKUP, EXPORT, RPFILE).\n"
             "**Output Parameters**:\n"
             "- Date/Time: When the volume was written.\n"
@@ -243,7 +252,7 @@ class QueryVolumeHistory(BaseCommand):
             cmd += f" TYPE={arguments['type']}"
         return self._execute_simple_query(cmd)
 
-class QuerySequentialMedia(BaseCommand):
+class QuerySequentialMedia(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_sequential_media"
@@ -302,7 +311,7 @@ class QuerySequentialMedia(BaseCommand):
             cmd += f" Format={arguments['format']}"
         return self._execute_simple_query(cmd)
 
-class QueryMountedVolumes(BaseCommand):
+class QueryMountedVolumes(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_mounted_volumes"
@@ -315,7 +324,6 @@ class QueryMountedVolumes(BaseCommand):
         return (
             "- Description: Display information on currently mounted sequential access volumes.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "**Output Parameters**:\n"
             "- Volume Name: The mounted volume.\n"
             "- Drive Name: The drive it is mounted in.\n"
@@ -332,7 +340,7 @@ class QueryMountedVolumes(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY MOUNT")
 
-class QueryRecoveryMedia(BaseCommand):
+class QueryRecoveryMedia(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_recovery_media"
@@ -345,7 +353,6 @@ class QueryRecoveryMedia(BaseCommand):
         return (
             "- Description: Query media needed for disaster recovery.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "**Output Parameters**:\n"
             "- Volume Name: The media volume.\n"
             "- Storage Pool Name: The associated container."
@@ -361,7 +368,7 @@ class QueryRecoveryMedia(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY RECOVERYMEDIA")
 
-class QueryRetentionMedia(BaseCommand):
+class QueryRetentionMedia(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_retention_media"
@@ -374,7 +381,6 @@ class QueryRetentionMedia(BaseCommand):
         return (
             "- Description: Query media moving between retention states (e.g., Vault to Onsite).\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- days (Optional): Number of days matching criteria.\n"
             "**Output Parameters**:\n"
             "- Volume Name: The media volume.\n"
@@ -397,7 +403,7 @@ class QueryRetentionMedia(BaseCommand):
             cmd += f" {arguments['days']}"
         return self._execute_simple_query(cmd)
 
-class QueryBackupTOC(BaseCommand):
+class QueryBackupTOC(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_backup_toc"

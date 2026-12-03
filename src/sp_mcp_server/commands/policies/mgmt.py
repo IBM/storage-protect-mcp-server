@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineManagementClass(BaseCommand):
     @property
@@ -146,7 +146,7 @@ class AssignDefMgmtClass(BaseCommand):
         cmd = f"ASSIGN DEFMGMTCLASS {arguments['domain_name']} {arguments['policy_set_name']} {arguments['class_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryProtectionPolicy(BaseCommand):
+class QueryProtectionPolicy(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_protection_policy"
@@ -159,7 +159,6 @@ class QueryProtectionPolicy(BaseCommand):
         return (
             "Queries **Management Classes**. Returns management-class objects that are used to bind policies to files and reference Copy Groups.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- domain_name (Optional): Parent Policy Domain. (historically `policy_group`)\n"
             "- policy_set (Optional): Parent profile.\n"
             "- policy_name (Optional): Specific Management Class name.\n"
@@ -175,8 +174,6 @@ class QueryProtectionPolicy(BaseCommand):
         return {
             "type": "object",
             "properties": {
-                "isp_server_name": {"type": "string", "description": "Target ISP Server name from registry (optional)."},
-
                 "domain_name": {"type": "string", "description": "Parent Policy Domain."},
                 "policy_set": {"type": "string", "description": "Policy set name."},
                 "policy_name": {"type": "string", "description": "Protection policy/Management class name."}

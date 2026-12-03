@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineSpaceTrigger(BaseCommand):
     @property
@@ -413,7 +413,7 @@ class DeleteSubRule(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE SUBRULE {arguments['rule_name']} {arguments['sub_rule_name']}")
 
-class QueryStorageRule(BaseCommand):
+class QueryStorageRule(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_storage_rule"

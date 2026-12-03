@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
-class QueryRecoveryLog(BaseCommand):
+class QueryRecoveryLog(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_recovery_log"
@@ -42,7 +42,7 @@ class QueryRecoveryLog(BaseCommand):
             base_cmd += " FORMAT=DETAILED"
         return self._execute_simple_query(base_cmd)
 
-class QueryEnabledEvents(BaseCommand):
+class QueryEnabledEvents(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_enabled_events"
@@ -79,7 +79,7 @@ class QueryEnabledEvents(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"QUERY ENABLED {arguments['event_type']}")
 
-class QueryEventRules(BaseCommand):
+class QueryEventRules(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_event_rules"
@@ -108,7 +108,7 @@ class QueryEventRules(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY EVENTRULES")
 
-class QueryEventReceiver(BaseCommand):
+class QueryEventReceiver(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_event_receiver"

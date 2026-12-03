@@ -15,6 +15,7 @@ import pytest
 from mcp.types import CallToolRequest, CallToolRequestParams
 
 from tests.fixtures import (
+    call_tool_handler,
     make_config_with_cred,
     run_tool,
     first_text,
@@ -64,7 +65,7 @@ class TestAuditTrail:
             config=cfg,
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
 
         tok = current_audit_user.set(AUDIT_USER)
         try:
@@ -107,7 +108,7 @@ class TestAuditTrail:
             config=cfg,
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         admc.execute.return_value = ("", SP_OUTPUT_DB_LOCKED_STDERR, 12)
 
         with caplog.at_level(logging.ERROR):
@@ -141,7 +142,7 @@ class TestAuditTrail:
             config=cfg,
         )
 
-        handler = server.request_handlers[CallToolRequest]
+        handler = call_tool_handler(server)
         admc.execute.return_value = ("", SP_OUTPUT_PERMISSION_DENIED_STDERR, 1)
 
         with patch.object(DeleteAdmin, "execute", return_value="Admin deleted") as mock_exec:

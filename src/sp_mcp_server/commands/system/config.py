@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
-class QueryCatalog(BaseCommand):
+class QueryCatalog(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_catalog"
@@ -44,7 +44,7 @@ class QueryCatalog(BaseCommand):
             base_cmd += " FORMAT=DETAILED"
         return self._execute_simple_query(base_cmd)
 
-class QueryCatalogSpace(BaseCommand):
+class QueryCatalogSpace(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_catalog_space"
@@ -76,7 +76,7 @@ class QueryCatalogSpace(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY DBSPACE")
 
-class QuerySystemInfo(BaseCommand):
+class QuerySystemInfo(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_system_info"
@@ -112,7 +112,7 @@ class QuerySystemInfo(BaseCommand):
             cmd += f" {arguments['client_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryMonitoringConfig(BaseCommand):
+class QueryMonitoringConfig(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_monitoring_config"
@@ -141,7 +141,7 @@ class QueryMonitoringConfig(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY MONITORSETTINGS")
 
-class QueryMonitoringStatus(BaseCommand):
+class QueryMonitoringStatus(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_monitoring_status"

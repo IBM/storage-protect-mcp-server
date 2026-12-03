@@ -13,7 +13,6 @@ class DefineBackupSet(BaseCommand):
         return (
             "Define a **Backup Set** from existing backup versions on the server. Backup sets are portable collections of node data.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- node_name (Required): The node name.\n"
             "- backup_set_name (Required): The name of the new backup set.\n"
             "- file_space_name (Optional): Specific file space to include.\n"
@@ -48,7 +47,6 @@ class UpdateBackupSet(BaseCommand):
         return (
             "Updates the retention rule for a **Backup Set**.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- node_name (Required): The client node name.\n"
             "- backup_set_name (Required): The backup set name.\n"
             "- retention (Required): New retention period in days or NOLIMIT.\n"
@@ -81,7 +79,6 @@ class DeleteBackupSet(BaseCommand):
         return (
             "Deletes a **Backup Set**.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- node_name (Required): The client node name.\n"
             "- backup_set_name (Required): The backup set name.\n"
             "**Output Parameters**:\n"

@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineDataMover(BaseCommand):
     @property
@@ -208,8 +208,7 @@ class DeleteDataMover(BaseCommand):
         return (
             "- Description: Deletes a **Data Mover** definition.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
-            "- mover_name (Required): The name of the data mover to delete.\n"
+            "- name (Required): The name of the data mover to delete.\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the data mover was deleted."
         )
@@ -225,7 +224,7 @@ class DeleteDataMover(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE DATAMOVER {arguments['name']}")
 
-class QueryDataMover(BaseCommand):
+class QueryDataMover(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_data_mover"
@@ -238,7 +237,6 @@ class QueryDataMover(BaseCommand):
         return (
             "- Description: Display definitions for data movers (e.g., for NAS backup).\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- name (Optional): Data mover name.\n"
             "**Output Parameters**:\n"
             "- Data Mover Name: Name of the mover.\n"

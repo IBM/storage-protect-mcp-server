@@ -235,7 +235,7 @@ SP_MCP_SESSION_MAX_TTL=3600        # Hard session cap in seconds (default: 60m)
 | `SP_ADMIN_PASSWORD_OPERATOR` | Per-privilege | Both | Password |
 | `SP_ADMIN_ID_READONLY` | Per-privilege | Both | Read-only service account ID |
 | `SP_ADMIN_PASSWORD_READONLY` | Per-privilege | Both | Password |
-| `SP_MCP_USE_PASSWORD_STASH` | No (default `0`) | Both | `1` = omit `-PA=`; use `dsm.sys` stash |
+| `SP_MCP_USE_PASSWORD_STASH` | No (default `0`) | Both | `1` = use the `dsm.sys` stash (no password on argv) instead of the per-call `-CREDENTIALSFILE` (CRED-2 design) |
 | `SP_MCP_ENV` | No | Both | Set to `production` to enforce RG-1 production guard |
 | `DSM_CONFIG` | No | Both | Full path to `dsm.sys` file |
 | `SP_MCP_AUTH_MODE` | No (default `service_account`) | Both | `service_account` (static) or `dynamic` (challenge-response) |
@@ -380,11 +380,11 @@ echo "DSM_CONFIG=/opt/sp-mcp/config/dsm.sys" >> /opt/sp-mcp/spsvr02/.env
 ```bash
 export DSM_CONFIG=/opt/sp-mcp-server/config/dsm.sys
 
-dsmadmc -id=mcp-svc-readonly   -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-operator   -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-storage    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-policy     -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system     -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-readonly -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-operator -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-storage -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-policy -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 ```
 
 **Topology B** — run on the control host for each SP server stanza:
@@ -393,18 +393,18 @@ dsmadmc -id=mcp-svc-system     -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
 export DSM_CONFIG=/opt/sp-mcp/config/dsm.sys
 
 # Populate for SPSVR01 (use its unique SERVERNAME)
-dsmadmc -id=mcp-svc-readonly   -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-operator   -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-storage    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-policy     -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system     -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-readonly -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-operator -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-storage -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-policy -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 
 # Populate for SPSVR02
-dsmadmc -id=mcp-svc-readonly   -pa=<password> -se=SP_SPSVR02 "QUERY STATUS"
-dsmadmc -id=mcp-svc-operator   -pa=<password> -se=SP_SPSVR02 "QUERY STATUS"
-dsmadmc -id=mcp-svc-storage    -pa=<password> -se=SP_SPSVR02 "QUERY STATUS"
-dsmadmc -id=mcp-svc-policy     -pa=<password> -se=SP_SPSVR02 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system     -pa=<password> -se=SP_SPSVR02 "QUERY STATUS"
+dsmadmc -id=mcp-svc-readonly -se=SP_SPSVR02 "QUERY STATUS"
+dsmadmc -id=mcp-svc-operator -se=SP_SPSVR02 "QUERY STATUS"
+dsmadmc -id=mcp-svc-storage -se=SP_SPSVR02 "QUERY STATUS"
+dsmadmc -id=mcp-svc-policy -se=SP_SPSVR02 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR02 "QUERY STATUS"
 ```
 
 After each command the password is stored in the encrypted stash (`~mcp-runner/.tsm/`). Once all accounts are stashed, enable stash mode in each `.env`:

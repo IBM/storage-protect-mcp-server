@@ -25,7 +25,7 @@ The dynamic authentication subsystem consists of four core components:
 2. **`authenticate_session` Tool (`src/sp_mcp_server/commands/system/auth.py`)**:
    Verifies supplied credentials via zero-trace `execute_silent()`, captures caller OIDC metadata (`oidc_subject`) and transport connection IDs (`connection_id`), and provisions a bounded lease containing the username, password, and parsed privilege classes. Sets only request-scoped context variables (`current_session_id`, `current_audit_user`); module-level process globals are strictly prohibited.
 3. **`logout_session` Tool (`src/sp_mcp_server/commands/system/auth.py`)**:
-   Explicitly revokes an active session lease, zeros `SessionLease.password`, and clears active context variables. Enforces caller ownership checks so callers can only revoke their own session lease, preventing IDOR revocation attacks.
+   Explicitly revokes an active session lease, drops the `SessionLease.password` reference (sets it to `None`; best-effort), and clears active context variables. Enforces caller ownership checks so callers can only revoke their own session lease, preventing IDOR revocation attacks.
 4. **Session Interceptor Hook (`src/sp_mcp_server/mcp_factory.py`)**:
    Enforces a strict, secure lease resolution order. Validates that the active caller's OIDC subject matches `session.oidc_subject` to prevent cross-client hijacking (`DAUTH-10`), verifies target server stanza alignment (`DAUTH-7`), and enforces tool privilege before delegated command execution.
 
@@ -235,8 +235,9 @@ In `src/sp_mcp_server/session.py`, `get_session_id_for_connection()` traverses a
 ### 4.5 SSE Stream Ownership Verification in `http_server.py` (DAUTH-11)
 
 In `src/sp_mcp_server/http_server.py`, the ASGI application maintains a thread-safe registry `_sse_stream_owners: dict[str, str]` protected by `RLock`.
-1. **Deterministic Stream ID Extraction**: When `/mcp/sse` establishes an SSE connection, the stream identifier is obtained directly from the transport event rather than snapshotting mutable SDK dictionaries across an `await` boundary.
-2. **Ownership Registration**: `record_stream_owner(conn_id, caller_sub)` registers the mapping. If `conn_id` is already registered, the registry rejects overwriting an existing owner.
+1. **Deterministic Stream ID Extraction**: `handle_sse` passes `connect_sse()` a wrapped ASGI `send`. The wrapper buffers `http.response.body` chunks until the SSE `endpoint` event is complete, extracts `session_id` from `data: <path>?session_id=<hex>`, calls `record_stream_owner()`, and only then forwards the chunk to the client. `current_connection_id` is set from the same value. Access to `_read_stream_writers` (or any other private SDK state) is prohibited.
+2. **Ownership Registration (register-once)**: `record_stream_owner(conn_id, caller_sub, ...)` returns `False` and logs a `SECURITY` event if `conn_id` is already present (same or different subject). `handle_sse` treats `False`, or a missing `endpoint` event, as fatal for that connection and never starts `mcp_server.run()`.
+   * **SDK-native binding (defence in depth)**: `OIDCBearerMiddleware` stores an SDK `AuthenticatedUser` (built from an `AccessToken` carrying `client_id`, `scopes`, `expires_at`, `subject` = OIDC `sub`, and `claims["iss"]`) in `scope["user"]`, so `SseServerTransport._session_owners` binds each stream to its creator and `handle_post_message` answers 404 on principal mismatch. The OIDC claims used by the guard remain in `scope["state"]` (`mcp_subject`, `mcp_privilege`, `mcp_exp`).
 3. **Fail-Closed Ingress Guard**: The POST message route is wrapped in `guarded_post_messages`. The guard extracts `session_id` from the URL query string, normalizes it, and queries the registry:
    * If `session_id` is missing or empty $\rightarrow$ immediate **HTTP 400 Bad Request**.
    * If `session_id` is not registered in `_sse_stream_owners` $\rightarrow$ immediate **HTTP 403 Forbidden** (fail-closed; never forwards unowned streams).
@@ -257,7 +258,9 @@ In `src/sp_mcp_server/http_server.py`, the ASGI application maintains a thread-s
    * `current_execution_credentials` is set to `(username, password)` strictly during tool dispatch and is reset to `None` (never truthy `(None, None)`) in a guaranteed `finally` block in `mcp_factory.py`.
 
 3. **Subprocess Credential Protection (CRED-2)**:
-   * In delegated execution mode, passwords must not be exposed on the process command line (`-PA=`). Commands are delivered via `stdin` or temporary permission-restricted `0600` macro files.
+   * In delegated execution mode the wrapper writes `current_execution_credentials` to a per-call `0600` file (`O_EXCL`, inside a private `0700` `SP_MCP_CRED_DIR`) and passes only `-CREDENTIALSFILE=<path>` to `dsmadmc`. The file is removed in `finally`. Neither the ID nor the password is in argv (see [`impl-security-identity-credentials.md`](impl-security-identity-credentials.md) CRED-2). There is no `-PA=` fallback; if the file cannot be created safely the call fails.
+   * IBM documents that `-CREDENTIALSFILE` cannot be used with MFA administrators. `authenticate_session` therefore fails for an MFA account with the same generic response as a wrong password.
+   * Credential verification (`authenticate_session`) and delegated commands use the same path, so the verified credential works for later calls without a second mechanism.
 
 4. **Dynamic Tool Registration Invariant (ACC-2)**:
    * In dynamic authentication mode (`SP_MCP_AUTH_MODE == "dynamic"`), startup privilege filtering based on service accounts is bypassed. All tools are registered so that dynamically authenticated administrators can invoke tools matching their authenticated privilege tier.
@@ -271,7 +274,7 @@ In `src/sp_mcp_server/http_server.py`, the ASGI application maintains a thread-s
    * Subsequent write executions propagate that username to the IBM Storage Protect Activity Log and execute through the active session credential context.
 
 5. **Memory Safety & Zero-Trace**:
-   * Plaintext passwords received in `authenticate_session` exist only within local stack frames and are zeroed from the session store on the first removal operation.
+   * Plaintext passwords received in `authenticate_session` exist only within local stack frames; the session store's reference is dropped (`password = None`, best-effort — Python cannot guarantee memory wiping) on the first removal operation.
    * Credential verification commands are strictly routed through `execute_silent()`.
 
 ---
@@ -286,16 +289,21 @@ In `src/sp_mcp_server/http_server.py`, the ASGI application maintains a thread-s
 | `TestDynamicAuthentication::test_session_ttl_is_bounded` | TTL capped at `MAX_SESSION_TTL_SECONDS` on create | ✅ |
 | `TestDynamicAuthentication::test_dynamic_auth_denies_insufficient_privilege` | `{"any"}`-privilege session denied from `system`-privilege tool | ✅ |
 | `TestDynamicAuthentication::test_dynamic_auth_executes_when_session_authenticated` | Tool executes; `current_audit_user` set from session username | ✅ |
-| `TestDelegatedSubprocess::test_delegated_credentials_passed_to_subprocess` | `-ID=` and `-PA=` appear in `subprocess.run` call when `current_execution_credentials` set | ✅ |
+| `TestDelegatedSubprocess::test_delegated_credentials_passed_to_subprocess` | `-CREDENTIALSFILE=` appears and `-ID=` / `-PA=` are absent from the `subprocess.run` call when `current_execution_credentials` is set (**inverted from the previous `-PA=` assertion**) | ✅ Implemented (fake `dsmadmc`; real-`dsmadmc` behaviour confirmed, O-4b–O-4e) |
+| `TestDelegatedSubprocess::test_delegated_password_absent_from_argv` | Delegated password and ID are absent from the subprocess argv (CRED-2 target state; **remove the `xfail`**) | ✅ Implemented (fake `dsmadmc`; real-`dsmadmc` behaviour confirmed, O-4b–O-4e) |
+| `TestDelegatedSubprocess::test_credentials_file_removed_after_call` | The per-call credentials file is `0600` while `dsmadmc` runs and does not exist afterwards (success, non-zero exit, timeout) | ✅ Implemented (fake `dsmadmc`; real-`dsmadmc` behaviour confirmed, O-4b–O-4e) |
+| `TestDynamicAuthentication::test_mfa_admin_fails_like_wrong_password` | An MFA account is rejected with the same message and rate-limit accounting as a wrong password | ✅ Implemented (fake `dsmadmc`; real-`dsmadmc` behaviour confirmed, O-4b–O-4e) |
 | `TestDelegatedSubprocess::test_execution_credentials_cleared_after_tool_call` | `current_execution_credentials` is `None` after success and exception paths | ✅ |
 | `TestOIDCAuthorization::test_oidc_scope_system_allows_system_tool` | `mcp:system` token allows `system`-privilege tool | ✅ |
 | `TestOIDCAuthorization::test_oidc_scope_read_denies_write_tool` | `mcp:read` token denies `system`-privilege tool with `AUTHORIZATION_DENIED` | ✅ |
 | `TestOIDCAuthorization::test_oidc_unknown_scope_treated_as_any` | Unknown scope resolves to `any` privilege | ✅ |
 | `TestEntryPointStartup::test_all_main_entry_points_use_secure_startup` | All `main*.py` entry points call `secure_startup()` | ✅ |
+| `TestEntryPointStartup::test_all_main_entry_points_call_setup_logging` | Every `main*.py` entry point calls `setup_logging()` after `secure_startup()` and before `create_mcp_server()` (R-8) | ⛔ Spec Defined — blocked on call-site move |
+| `TestEntryPointStartup::test_import_mcp_factory_has_no_log_dir_side_effect` | Importing `mcp_factory` does not create the log directory (R-8) | ⛔ Spec Defined — blocked on call-site move |
 | `TestSessionCredentialLifecycle::test_password_zeroed_on_revoke` | `SessionLease.password` is `None` after `revoke_session()` (AUD-08) | ✅ |
-| `TestSessionCredentialLifecycle::test_password_zeroed_on_expiry_in_get_session` | `password` zeroed when expiry detected in `get_session()` (AUD-08) | ✅ |
-| `TestSessionCredentialLifecycle::test_password_zeroed_on_cleanup_expired` | `password` zeroed in bulk `cleanup_expired()` sweep (AUD-08) | ✅ |
-| `TestSessionCredentialLifecycle::test_password_zeroed_on_clear` | `password` zeroed on `clear()` / shutdown (AUD-08) | ✅ |
+| `TestSessionCredentialLifecycle::test_password_zeroed_on_expiry_in_get_session` | `password` reference dropped when expiry is detected in `get_session()` (AUD-08) | ✅ |
+| `TestSessionCredentialLifecycle::test_password_zeroed_on_cleanup_expired` | `password` reference dropped in bulk `cleanup_expired()` sweep (AUD-08) | ✅ |
+| `TestSessionCredentialLifecycle::test_password_zeroed_on_clear` | `password` reference dropped on `clear()` / shutdown (AUD-08) | ✅ |
 | `TestSessionCredentialLifecycle::test_logout_session_revokes_and_clears_credential` | `logout_session` revokes lease and confirms credential cleared (AUD-08) | ✅ |
 | `TestSessionCredentialLifecycle::test_logout_session_no_active_session` | `logout_session` with no session returns graceful failure | ✅ |
 | `TestSessionCredentialLifecycle::test_logout_session_explicit_session_id` | `logout_session` with explicit `session_id` parameter revokes correct lease | ✅ |
@@ -312,6 +320,11 @@ In `src/sp_mcp_server/http_server.py`, the ASGI application maintains a thread-s
 | `TestMultiClientDynamicAuthIsolation::test_stdio_reauthentication_supersedes_prior_lease` | Sequential authentication under new admin account supersedes prior lease via reverse search (`DAUTH-10`) | 📋 Spec Defined |
 | `TestMultiClientDynamicAuthIsolation::test_sse_cross_user_post_rejected_with_403` | Foreign caller POST to active stream UUID rejected with HTTP 403 Forbidden (`DAUTH-11`) | 📋 Spec Defined |
 | `TestMultiClientDynamicAuthIsolation::test_sse_legitimate_post_accepted_with_202` | Stream owner POST to matching stream UUID accepted with HTTP 202 (`DAUTH-11`) | 📋 Spec Defined |
+| `TestSseStreamOwnership::test_sse_concurrent_connects_register_distinct_owners` | N parallel authenticated `GET /mcp/sse` from distinct subjects (barrier-synchronised): every stream is owned by its own subject, none by another. Regression test for the snapshot-diff race (`DAUTH-11`) | 📋 Spec Defined |
+| `TestSseStreamOwnership::test_sse_owner_registered_before_endpoint_event_delivered` | Owner exists in the registry at the moment the `endpoint` chunk reaches the client's `send` (`DAUTH-11`) | 📋 Spec Defined |
+| `TestSseStreamOwnership::test_record_stream_owner_rejects_same_subject_reregistration` | Second registration of one stream id returns `False`, even for the same subject (`DAUTH-11`) | 📋 Spec Defined |
+| `TestSseStreamOwnership::test_sse_missing_endpoint_event_closes_stream` | No captured stream id → connection closed, `mcp_server.run()` never started (`DAUTH-11`) | 📋 Spec Defined |
+| `TestSseStreamOwnership::test_sdk_native_owner_check_returns_404` | With an `AuthenticatedUser` in `scope["user"]`, a POST by a different principal receives 404 from the SDK even if the guard is bypassed (`DAUTH-11`) | 📋 Spec Defined |
 | `TestMultiClientDynamicAuthIsolation::test_cross_transport_stdio_leak_blocked` | Unauthenticated network HTTP request never inherits local `"stdio"` lease (`DAUTH-10`) | 📋 Spec Defined |
 
 ---

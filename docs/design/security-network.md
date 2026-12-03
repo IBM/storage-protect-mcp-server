@@ -213,7 +213,7 @@ IBM SP's `dsmadmc` binary reads client connection options from a `dsm.sys` file.
 
 - `SSL=Yes` — use TLS for authentication (default from SP v8.1.2+, but made explicit)
 - `SSLREQUIRED=Yes` — refuse to connect if TLS negotiation fails
-- `PASSWORDACCESS=GENERATE` — store the password in an encrypted stash; no `-PA=` on CLI
+- `PASSWORDACCESS=GENERATE` — store the password in an encrypted stash; no `-PA=` on CLI. Optional: the default delivery is a per-call `-CREDENTIALSFILE` (see [`security-identity-credentials.md`](security-identity-credentials.md) CRED-2), which also keeps the password off the CLI and works for delegated sessions
 
 ### TLS negotiation flow
 
@@ -245,11 +245,11 @@ sequenceDiagram
 |--------|-------|--------|
 | `SSL` | `Yes` | Enables TLS for all sessions |
 | `SSLREQUIRED` | `Yes` | Hard-fails if TLS cannot be established |
-| `PASSWORDACCESS` | `GENERATE` | Reads credentials from encrypted stash — eliminates `-PA=<password>` from subprocess args |
+| `PASSWORDACCESS` | `GENERATE` | Reads credentials from encrypted stash — eliminates `-PA=<password>` from subprocess args (service accounts only; optional when `-CREDENTIALSFILE` is used) |
 | `TCPPORT` | `1500` | Explicit SP admin port |
 | `COMMMETHOD` | `TCPIP` | TCP/IP transport |
 
-### Password stash — eliminating `-PA=` from process args
+### Password stash — eliminating `-PA=` from process args (optional for service accounts)
 
 ```mermaid
 sequenceDiagram
@@ -258,7 +258,7 @@ sequenceDiagram
     participant stash as Encrypted stash (~/.tsm/TSM.PWD)
     participant sp as IBM SP
 
-    ops->>dsmadmc: dsmadmc -id=mcp-svc-readonly -pa=<pwd> "QUERY STATUS"
+    ops->>dsmadmc: dsmadmc -id=mcp-svc-readonly (password typed at the prompt)
     dsmadmc->>stash: write encrypted password entry
     dsmadmc->>sp: authenticate + execute
     sp-->>dsmadmc: OK
@@ -269,7 +269,7 @@ sequenceDiagram
     sp-->>dsmadmc: response
 ```
 
-With `SP_MCP_USE_PASSWORD_STASH=1` set in `.env`, `DsmAdmcWrapper` omits `-PA=` from the subprocess argument list. The password is never visible in `/proc/<pid>/cmdline` or process listings.
+With `SP_MCP_USE_PASSWORD_STASH=1` set in `.env`, `DsmAdmcWrapper` passes no password argument for service accounts. The password is never visible in `/proc/<pid>/cmdline` or process listings. The stash cannot hold per-user delegated credentials; those, and service accounts when the stash is off, use `-CREDENTIALSFILE`. `-PA=` is never used.
 
 ---
 
@@ -349,9 +349,11 @@ cp config/dsm.sys.template /opt/sp-mcp-server/config/dsm.sys
 sed -i "s/your-sp-server/${SP_SERVER_ADDRESS}/" /opt/sp-mcp-server/config/dsm.sys
 chmod 600 /opt/sp-mcp-server/config/dsm.sys
 
-# Populate password stash (one-time per account)
+# Populate password stash (one-time per account, optional — only when
+# SP_MCP_USE_PASSWORD_STASH=1). dsmadmc prompts for the password, so it
+# never appears in argv or shell history.
 export DSM_CONFIG=/opt/sp-mcp-server/config/dsm.sys
-dsmadmc -id=mcp-svc-readonly -pa=<password> -se=SP_SERVER_1 "QUERY STATUS"
+dsmadmc -id=mcp-svc-readonly -se=SP_SERVER_1 "QUERY STATUS"
 ```
 
 ### In `.env`

@@ -99,6 +99,31 @@ SP_OUTPUT_QUERY_ADMIN_SYSTEM = (
 SP_OUTPUT_PRIVILEGE_SYSTEM = "SYSTEM PRIVILEGE: YES\nPOLICY PRIVILEGE: NO\n"
 SP_OUTPUT_PRIVILEGE_OPERATOR = "SYSTEM PRIVILEGE: NO\nOPERATOR PRIVILEGE: YES\n"
 SP_OUTPUT_PRIVILEGE_NONE = "No privilege classes listed.\n"
+# C-3: verbose, labelled output where System is granted and the other classes are inherited
+SP_OUTPUT_PRIVILEGE_INCLUDED = (
+    "Administrator Name: ADMIN1\n"
+    "System Privilege: Yes\n"
+    "Policy Privilege: **Included with system privilege**\n"
+    "Storage Privilege: **Included with system privilege**\n"
+    "Operator Privilege: **Included with system privilege**\n"
+)
+# C-3: policy + storage only
+SP_OUTPUT_PRIVILEGE_POLICY_STORAGE = (
+    "System Privilege: No\n"
+    "Policy Privilege: Yes\n"
+    "Storage Privilege: Yes\n"
+    "Operator Privilege: No\n"
+)
+# C-3 regression: System=No while a later column happens to read Yes (must NOT yield 'system')
+SP_OUTPUT_PRIVILEGE_SYSTEM_NO_POLICY_YES = (
+    "System Privilege: No\nPolicy Privilege: Yes\nStorage Privilege: No\nOperator Privilege: No\n"
+)
+# C-3: bare marker only appears when System is granted
+SP_OUTPUT_PRIVILEGE_MARKER_ONLY = "Policy Privilege: ** Included with system privilege **\n"
+# C-3: SELECT admin_name, system_priv, policy_priv, storage_priv, operator_priv FROM admins
+SP_OUTPUT_ADMINS_SELECT_POLICY_STORAGE = "ADMIN1,No,Yes,Yes,No\n"
+SP_OUTPUT_ADMINS_SELECT_SYSTEM = "ADMIN1,Yes,Yes,Yes,Yes\n"
+SP_OUTPUT_PRIVILEGE_MALFORMED = "garbage,,,\nANS8000I Server command: 'x'\n??\n"
 SP_OUTPUT_LOCKOUT_ZERO = "Invalid Sign-on Attempt Limit: 0"
 SP_OUTPUT_LOCKOUT_FIVE = "Invalid Sign-on Attempt Limit: 5"
 SP_OUTPUT_STATUS_OK = "STATUS OK"
@@ -181,13 +206,16 @@ class FakeAdmcCli:
         self.stderr = stderr
         self.code = code
         self.calls: List[str] = []
+        self.kwargs: List[dict] = []
 
-    def execute(self, command: str) -> Tuple[str, str, int]:
+    def execute(self, command: str, **kwargs) -> Tuple[str, str, int]:
         self.calls.append(command)
+        self.kwargs.append(kwargs)
         return self.stdout, self.stderr, self.code
 
-    def execute_silent(self, command: str) -> Tuple[str, str, int]:
+    def execute_silent(self, command: str, **kwargs) -> Tuple[str, str, int]:
         self.calls.append(command)
+        self.kwargs.append(kwargs)
         return self.stdout, self.stderr, self.code
 
 
@@ -204,9 +232,11 @@ class FakeServermonCli:
         self.stderr = stderr
         self.code = code
         self.calls: List[List[str]] = []
+        self.kwargs: List[dict] = []
 
-    def execute(self, args: List[str]) -> Tuple[str, str, int]:
+    def execute(self, args: List[str], **kwargs) -> Tuple[str, str, int]:
         self.calls.append(args)
+        self.kwargs.append(kwargs)
         return self.stdout, self.stderr, self.code
 
 
@@ -301,27 +331,38 @@ def mock_admc(stdout: str = "", stderr: str = "", code: int = 0):
     return m
 
 
+def call_tool_handler(server):
+    """Return an ``async (CallToolRequest) -> CallToolResult`` bound to the server's
+    registered ``tools/call`` handler (mcp 2.x registers handlers by method string)."""
+    entry = server.get_request_handler("tools/call")
+    assert entry is not None, "server has no tools/call handler"
+
+    async def _call(req):
+        return await entry.handler(None, req.params)
+
+    return _call
+
+
+def list_tools_handler(server):
+    """Return an ``async (ListToolsRequest) -> ListToolsResult`` bound to the server's
+    registered ``tools/list`` handler."""
+    entry = server.get_request_handler("tools/list")
+    assert entry is not None, "server has no tools/list handler"
+
+    async def _list(req):
+        return await entry.handler(None, req.params)
+
+    return _list
+
+
 def run_tool(handler, req):
-    """Run a MCP CallToolRequest handler synchronously and return a narrowed
-    CallToolResult.
-
-    Resolves two type-narrowing issues in one place:
-
-    1. ``handler(req)`` returns a coroutine — asyncio.run() accepts it but the
-       static type of ``handler`` is a broad Callable, so the checker needs the
-       explicit asyncio.run() wrapper captured in a typed helper.
-    2. ``server_result.root`` is typed as the ServerResultType union; the
-       isinstance assertion narrows it to CallToolResult so ``.content``
-       is known to exist.
-    """
+    """Run a ``call_tool_handler`` synchronously and return the CallToolResult."""
     import asyncio
     from mcp.types import CallToolResult
 
-    server_result = asyncio.run(handler(req))
-    assert isinstance(server_result.root, CallToolResult), (
-        f"Expected CallToolResult, got {type(server_result.root)}: {server_result.root}"
-    )
-    return server_result.root
+    result = asyncio.run(handler(req))
+    assert isinstance(result, CallToolResult), f"Expected CallToolResult, got {type(result)}: {result}"
+    return result
 
 
 def first_text(result) -> str:

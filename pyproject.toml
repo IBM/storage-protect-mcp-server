@@ -32,9 +32,10 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "mcp>=1.0.0,<2.0.0",
+    "mcp>=2.3.0,<2.4.0",
     "python-dotenv>=1.0.0",
-    "keyring>=24.0.0"
+    "keyring>=24.0.0",
+    "jsonschema>=4.20.0",
 ]
 
 [project.urls]
@@ -86,7 +87,7 @@ dev = [
     "mypy>=1.0.0",
 ]
 sse = [
-    "mcp[sse]",
+    "mcp[sse]>=2.3.0,<2.4.0",
     "starlette>=1.0.0",
     "uvicorn>=0.23.0",
     "httpx>=0.24.0",
@@ -109,7 +110,7 @@ include = ["sp_mcp_server*"]
 exclude = ["tests*"]
 
 [tool.pytest.ini_options]
-addopts = "-v --alluredir=allure-results --clean-alluredir"
+addopts = "-v"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 filterwarnings = [

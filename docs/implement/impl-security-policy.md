@@ -21,6 +21,7 @@ The policy implementation contains the controls described below. Independent ver
 | NR-1 | Identity-enriched audit payload (`user=<sub_or_id>`) in scratchpad entries | NR-1 |
 | NR-4 | Strict audit fail-closed mode via `SP_MCP_STRICT_AUDIT=1` | NR-4 |
 | NR-5 | Standardized ISO 8601 UTC timestamp format in local logging | NR-5 |
+| SEC-INJECT | Command argument validation (schema, command-build helper, wrapper backstop) — partially implemented | — |
 
 ---
 
@@ -455,12 +456,12 @@ import uuid
 
 WRITE_PRIVILEGES = {"system", "policy", "storage", "operator"}
 
-# Inside create_mcp_server(), in handle_call_tool():
+# Inside create_mcp_server(), in _call_tool() (called by handle_call_tool, which is
+# registered as Server(..., on_call_tool=handle_call_tool) on mcp 2.x):
 
-@server.call_tool()
-async def handle_call_tool(
+async def _call_tool(
     name: str, arguments: dict | None
-) -> list[TextContent | ImageContent | EmbeddedResource]:
+) -> list[ContentBlock]:
     if name not in commands:
         raise ValueError(f"Unknown tool: {name}")
 
@@ -528,6 +529,63 @@ MCP server log (mcp-server.log):
 ```
 
 ---
+
+## SEC-INJECT — Command Argument Validation
+
+**Status: Implemented & Tested.** Design: [`security-policy.md` — Command Argument Validation (SEC-INJECT)](../design/security-policy.md).
+
+### Original state (historical)
+
+```python
+# src/sp_mcp_server/commands/base.py
+_SP_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+
+def validate_sp_identifier(name: str, field_name: str = "identifier") -> None: ...
+def sanitize_sp_description(description: str, max_len: int = 250) -> str: ...
+```
+
+* `validate_sp_identifier` is called only from `commands/clients/node.py` (`RegisterNode`, rename) and `commands/system/script.py`.
+* Every other `execute()` interpolates arguments directly, e.g. `cmd += f" WAIT={arguments['wait']}"`. The MCP SDK enforces the tool's `inputSchema` (`pattern`, `maxLength`, `enum`, `minimum`/`maximum`) with `jsonschema` before dispatch, but only where a schema declares those keywords. `format` is **not** enforced.
+* The single 64-character, no-`+`/`&` rule does not match SP object-name rules (see the rule table in the design document).
+* Validation errors are returned as a plain `Error ...` string that echoes the rejected value.
+
+### Implemented changes
+
+1. **Name rules in one place** (`base.py`):
+
+   ```python
+   SP_NAME_MAX = {"admin": 64, "node": 64, "devclass": 30, "library": 30, "drive": 30,
+                  "mgmtclass": 30, "domain": 30, "profile": 30, "schedule": 30,
+                  "script": 30, "backupset": 30, "stgpool": 30}
+   SP_NAME_PATTERN = r"^[A-Za-z0-9_.\-+&]+$"   # confirm per object type before enforcing
+
+   def validate_sp_identifier(name: str, field_name: str = "identifier", kind: str = "node") -> None: ...
+   ```
+
+   The table values are taken from the design document and **must be confirmed against the target SP version** before they are enforced.
+
+2. **Schema layer.** Every string argument that becomes an object name declares `"pattern": SP_NAME_PATTERN` and `"maxLength": SP_NAME_MAX[kind]` in `args_schema`; closed sets use `enum`; numerics use `minimum`/`maximum`. Do not add a custom `format`.
+
+3. **Execution layer.** `BaseCommand.__init_subclass__` wraps every concrete `execute` (`base.py`): it calls `prepare_arguments` (→ `validate`, then sanitises free text) before the original method runs, and the dispatcher calls `validate` first as well. Validation is keyed by argument name (`SP_FIELD_KINDS`, `SP_LIST_FIELDS`, `SP_TOKEN_FIELDS`, text tables); `integer`/`number` arguments are type- and range-checked (`minimum`/`maximum`). No per-command template builder is needed.
+
+4. **Wrapper backstop.** In `DsmAdmcWrapper.execute`/`execute_silent`, reject commands containing `\r`, `\n` or other control characters before tokenising.
+
+5. **Error contract.** Raise a validation exception handled in `handle_call_tool`, returning a structured `VALIDATION_ERROR` payload; log the field name, not the value; do not emit the POL-4 audit entry for rejected calls.
+
+### Automated test coverage
+
+| Test | Assertion |
+|------|-----------|
+| `test_all_name_args_declare_pattern_or_enum` | For every registered tool class, each parameter that is interpolated into a command declares `pattern`/`enum`; the failure list is the migration checklist |
+| `test_injection_payload_rejected_without_subprocess` | Payloads `"a WAIT=YES"`, `"x;DELETE ..."`, `"\n"`, `"-x"` are rejected and `subprocess` is never called |
+| `test_name_length_per_kind` | 30-character kinds reject 31 characters; 64-character kinds accept 64 |
+| `test_plus_ampersand_accepted` | Names containing `+` and `&` pass for the kinds that allow them (after live confirmation) |
+| `test_validation_error_not_audited` | A rejected call emits no `DEFINE SCRATCHPADENTRY` |
+
+Rollout status: all command classes are covered; additional tests: `test_numeric_argument_rejects_string_payload`, `test_numeric_argument_honours_minimum_and_maximum` (G-3) in `tests/test_sec_command_contracts.py::TestInjectionValidation`.
+
+---
+
 
 ## Verification Checklist
 

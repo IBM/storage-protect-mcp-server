@@ -128,7 +128,7 @@ def test_define_connection_uses_resolved_secrets_and_execute_silent(monkeypatch)
 
     calls = []
     class MockAdmc:
-        def execute_silent(self, cmd):
+        def execute_silent(self, cmd, **kwargs):
             calls.append(cmd)
             return ("ANR2017I DEFINE CONNECTION completed.", "", 0)
 

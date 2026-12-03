@@ -33,7 +33,7 @@ sequenceDiagram
     participant SP as IBM SP Server
     participant LDAP as LDAP / Active Directory
 
-    MCP->>SP: dsmadmc -ID=mcp-svc-system -PA=<ad-password> QUERY STATUS
+    MCP->>SP: dsmadmc -CREDENTIALSFILE=<per-call 0600 file> QUERY STATUS
     SP->>LDAP: LDAP BIND: mcp-svc-system + <ad-password> (TLS, port 636)
     LDAP-->>SP: Bind OK
     SP-->>MCP: authenticated
@@ -94,13 +94,13 @@ When the HTTP transport is deployed alongside Dynamic Authentication (`SP_MCP_AU
    * `SseServerTransport("messages")` mounted under Starlette's `/mcp` mount correctly advertises `/mcp/messages` to MCP clients, preventing double-prefix 404 errors (`/mcp/mcp/messages`).
 6. **SSE Stream Ownership Validation on POST Messages (`DAUTH-11`)**:
    * In decoupled SSE transport architectures, incoming tool calls arrive via HTTP POST to `/mcp/messages?session_id=<UUID>` while the MCP server reader loop executes inside the asynchronous task context established during `GET /mcp/sse`.
-   * **Deterministic Stream ID Derivation**: The stream UUID must be derived directly and deterministically from the transport endpoint event rather than relying on an asynchronous snapshot of internal transport dictionaries.
-   * **Immutable Ownership**: Once registered to an authenticated OIDC subject, `StreamOwnershipRegistry` rejects any attempt to overwrite ownership with a different caller.
+   * **Deterministic Stream ID Derivation**: The stream UUID is captured from the transport's `endpoint` SSE event by wrapping the ASGI `send` passed to `connect_sse()`, and registered before the event reaches the client. Snapshotting internal transport dictionaries is prohibited (see [`security-dynamic-authn.md` §2.2](security-dynamic-authn.md)).
+   * **Register-Once Ownership**: `StreamOwnershipRegistry` rejects any second registration for an existing stream id, whether by the same or a different subject.
    * **Fail-Closed Ingress Guard**: The message intake handler (`guarded_post_messages`) inspects incoming POSTs. If `session_id` is missing, unknown in the registry, or owned by a different subject, the request is immediately rejected with **HTTP 403 Forbidden** and JSON-RPC error payload (`code: -32001, message: "Forbidden: stream does not belong to authenticated user"`), preventing foreign command injection before the payload can enter the stream queue.
 7. **Per-Message SSE Privilege & Expiration Enforcement (`OA-8`)**:
    * **The Asynchronous Context Disconnect**: In Starlette and AnyIO SSE transports, `handle_sse` creates a long-lived worker task running `mcp_server.run()`, capturing the initial connection's `ContextVar`s (e.g. `mcp:system`). When subsequent `POST /mcp/messages?session_id=<UUID>` requests arrive, incoming tool calls are placed on an in-memory AnyIO queue and executed by the worker task in the **initial `GET` request's task context**, bypassing the `POST` request's validated scopes and expiry.
    * **Live Session Context Synchronization**: Control **`OA-8`** eliminates this disconnect via a thread-safe `SSESessionContext` registry (`_sse_session_contexts`) in `http_server.py`.
-   * **ASGI `scope["user"]` Integration**: `OIDCBearerMiddleware` populates ASGI-standard `scope["user"] = {"sub": ..., "privilege": ..., "exp": ..., "auth_model": "oidc"}` so native MCP Python SDK session ownership checks function properly.
+   * **ASGI `scope["user"]` Integration**: `OIDCBearerMiddleware` populates `scope["state"]` (`mcp_subject`, `mcp_privilege`, `mcp_exp`) for the ingress guard, and populates `scope["user"]` with an SDK `AuthenticatedUser` so the MCP Python SDK's native session-owner check engages. A plain `dict` in `scope["user"]` does **not** engage that check.
    * **Stream Ingress Synchronization**: `guarded_post_messages` validates stream ownership (`owner_sub == caller_sub`) and dynamically updates the stream's `active_privilege`, `active_exp`, and `last_post_at` with incoming POST claims.
    * **Call-Time Token Expiration & Privilege Gating**: In `mcp_factory.py`, `handle_call_tool()` resolves `session_ctx = get_sse_session_context(conn_id)`:
      1. **Token Expiration Gate**: If `time.time() > session_ctx.active_exp`, tool execution is rejected with `AUTHENTICATION_REQUIRED` (`code: -32001, message: "OIDC access token has expired. Please re-authenticate."`).
@@ -122,6 +122,8 @@ When the HTTP transport is deployed alongside Dynamic Authentication (`SP_MCP_AU
 | `mcp:storage` | `storage` | Storage tools + read-only tools |
 | `mcp:policy` | `policy` | Policy tools + read-only tools |
 | `mcp:system` | `system` | All tools |
+
+A token carrying several scopes grants the **set** of corresponding tiers (evaluated with the shared satisfaction relation defined in `config.py`; see [`security-access.md`](security-access.md)); there is no single "highest scope" ranking.
 
 ### Activation
 

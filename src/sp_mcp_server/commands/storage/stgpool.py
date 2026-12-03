@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineStoragePool(BaseCommand):
     @property
@@ -14,7 +14,6 @@ class DefineStoragePool(BaseCommand):
         return (
             "- Description: Defines a new **Storage Pool** (also referred to as a Container for certain pool types). This is a named resource consisting of multiple storage units (volumes) where backup data is stored.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- pool_name (Required): Name for the new Storage Pool.\n"
             "- device_class_name (Required): The **Device Class** determining the hardware type (e.g., LTO, DISK).\n"
             "- pool_type (Optional): The function of the pool ('PRIMARY', 'COPY', 'ACTIVE', 'CONTAINER').\n"
@@ -79,7 +78,6 @@ class DefineStoragePoolDirectory(BaseCommand):
         return (
             "- Description: Adds a filesystem directory to a **Container Storage Pool** (Storage Pool Directory) for deduplicated data storage.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- pool_name (Required): The name of the Container Storage Pool.\n"
             "- directory (Required): The absolute filesystem path to add.\n"
             "**Output Parameters**:\n"
@@ -113,7 +111,6 @@ class UpdateStorageTarget(BaseCommand):
         return (
             "- Description: Update a Storage Pool configuration. A storage pool is a named set of volumes used to store data.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- target_name (Required): Name of the storage pool to update.\n"
             "- description (Optional): New description for the pool.\n"
             "- max_scratch (Optional): Maximum number of scratch volumes allowed.\n"
@@ -196,7 +193,6 @@ class DeleteStorageTarget(BaseCommand):
         return (
             "- Description: Removes a Storage Pool. This deletes the pool definition.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- target_name (Required): Name of the storage pool to delete.\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the pool was deleted."
@@ -241,7 +237,7 @@ class DeleteStoragePool(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE STGPOOL {arguments['pool_name']}")
 
-class QueryStorageContainer(BaseCommand):
+class QueryStorageContainer(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_storage_container"
@@ -254,7 +250,6 @@ class QueryStorageContainer(BaseCommand):
         return (
             "- Description: Detailed query for **Storage Pools** (Containers). Returns configuration, usage, and status.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- container_name (Optional): Specific Storage Pool name to query. If omitted, lists all.\n"
             "- format (Optional): 'standard' or 'detailed' view.\n"
             "**Output Parameters**:\n"
@@ -291,7 +286,7 @@ class QueryStorageContainer(BaseCommand):
             cmd += " FORMAT=DETAILED"
         return self._execute_simple_query(cmd)
 
-class QueryContainerDirectory(BaseCommand):
+class QueryContainerDirectory(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_container_directory"
@@ -363,7 +358,7 @@ class DeleteStoragePoolDirectory(BaseCommand):
         return self._execute_simple_query(f"DELETE STGPOOLDIRECTORY {arguments['pool_name']} \"{arguments['directory']}\"")
 
 
-class QueryOccupancy(BaseCommand):
+class QueryOccupancy(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_occupancy"
@@ -376,7 +371,6 @@ class QueryOccupancy(BaseCommand):
         return (
             "- Description: Shows where client file spaces are stored and how much space they occupy in storage pools.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- node_name (Optional): Node that owns the file spaces. Wildcards supported. If omitted, all nodes are queried.\n"
             "- file_space_name (Optional): File space to locate. Wildcards supported. Requires node_name if specified.\n"
             "- stgpool (Optional): Storage pool to query. Wildcards supported. If omitted, all storage pools are queried.\n"

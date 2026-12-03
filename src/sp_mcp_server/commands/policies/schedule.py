@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineSchedule(BaseCommand):
     @property
@@ -121,7 +121,7 @@ class DeleteSchedule(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE SCHEDULE {arguments['domain_name']} {arguments['schedule_name']}")
 
-class QuerySchedule(BaseCommand):
+class QuerySchedule(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_schedule"
@@ -167,7 +167,7 @@ class QuerySchedule(BaseCommand):
         
         return self._execute_simple_query(cmd)
 
-class QueryScheduledEvent(BaseCommand):
+class QueryScheduledEvent(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_scheduled_event"
@@ -232,7 +232,7 @@ class QueryScheduledEvent(BaseCommand):
              
         return self._execute_simple_query(cmd)
 
-class QueryScheduleAssociation(BaseCommand):
+class QueryScheduleAssociation(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_schedule_association"
@@ -245,10 +245,9 @@ class QueryScheduleAssociation(BaseCommand):
         return (
             "Display associations between client nodes and schedules.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- domain_name (Optional): Policy Domain. (historically `policy_group`)\n"
             "- schedule_name (Optional): Schedule name.\n"
-            "- client_name (Optional): Client/node name.\n\n"
+            "- node_name (Optional): Client/node name.\n\n"
             "**Output Parameters**:\n"
             "- Schedule Name: The schedule.\n"
             "- Node Name: The associated node."
@@ -259,8 +258,6 @@ class QueryScheduleAssociation(BaseCommand):
         return {
              "type": "object",
              "properties": {
-                "isp_server_name": {"type": "string", "description": "Target ISP Server name from registry (optional)."},
-
                  "domain_name": {"type": "string", "description": "Policy Domain."},
                  "schedule_name": {"type": "string", "description": "Schedule name."},
                  "node_name": {"type": "string", "description": "Node name."}

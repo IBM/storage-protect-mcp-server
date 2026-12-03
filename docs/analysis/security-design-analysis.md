@@ -86,7 +86,7 @@ To maintain compliance with the MCP server network security controls, configure 
    - [`ServerConfig.credential_for(tier)`](../../src/sp_mcp_server/config.py:54) returns the least-privileged credential matching the required tier.
 
 2. **Process Argument Password Elimination (CRED-2)**:
-   - In password stash mode (`SP_MCP_USE_PASSWORD_STASH=1`), [`DsmAdmcWrapper.execute()`](../../src/sp_mcp_server/cli_wrapper.py:24) omits `-PA=` from subprocess arguments, using the local encrypted password stash created by `PASSWORDACCESS GENERATE`.
+   - `DsmAdmcWrapper` never places a password on the `dsmadmc` command line ([`_build_argv`](../../src/sp_mcp_server/cli_wrapper.py:267)). By default each call writes a mode-0600 credentials file (`<ID>\n<password>\n`, [`_credentials_file_content`](../../src/sp_mcp_server/cli_wrapper.py:156)) under `SP_MCP_CRED_DIR` and passes `-CREDENTIALSFILE=<path>`; the file is deleted after the call. In password stash mode (`SP_MCP_USE_PASSWORD_STASH=1`) only the non-secret `-ID=` is passed and `dsmadmc` reads the password from the `PASSWORDACCESS GENERATE` stash. `SP_MCP_ALLOW_ARGV_PASSWORD` and `SP_MCP_DELIVERY_MODE` no longer exist. `-CREDENTIALSFILE` behaviour against a real `dsmadmc` (O-4b–O-4e) is confirmed: it combines with `-SE=` and `PASSWORDACCESS GENERATE`, `dsmadmc` only reads the file, and `-DATAONLY=YES` macro runs propagate the failing exit status.
    - Subprocess loggers filter sensitive parameters before writing to debug files.
 
 3. **Atomic File Permission Verification (CRED-3)**:
@@ -415,7 +415,7 @@ The following table summarizes all implemented controls and their alignment with
 | **Network Security** | `mcp_factory._validate_session_security()` asserts `SESSIONSECURITY=STRICT` at startup | `UPDATE ADMIN SESSIONSECURITY=STRICT`, TLS 1.2/1.3 | **Active** | b_srv_admin_ref_linux.pdf (`UPDATE ADMIN`) |
 | **Transport Encryption** | `config/dsm.sys.template` mandates `SSLREQUIRED Yes` | `dsm.sys SSLREQUIRED Yes` | **Active** | b_srv_admin_ref_linux.pdf (`Client options`) |
 | **Identity Tiers** | `config.ServerConfig.credential_for()` with 5 privilege classes | `GRANT AUTHORITY CLASSES={SYSTEM\|POLICY\|STORAGE\|OPERATOR}` | **Active** | b_srv_admin_ref_linux.pdf (`GRANT AUTHORITY`) |
-| **Credential Stashing** | `cli_wrapper.DsmAdmcWrapper` omits `-PA=` in stash mode | `dsm.sys PASSWORDACCESS GENERATE` | **Active** | b_srv_admin_ref_linux.pdf (`Password access`) |
+| **Credential Delivery (CRED-2)** | `cli_wrapper.DsmAdmcWrapper` uses a per-call `-CREDENTIALSFILE` (or the stash with `-ID=` only); no `-PA=` in any mode | `dsm.sys PASSWORDACCESS GENERATE` | **Active** | b_srv_admin_ref_linux.pdf (`Password access`) |
 | **Secret Masking** | `commands.base._execute_silent_query()` for credential queries | CLI silent execution / logging suppression | **Active** | b_srv_admin_ref_linux.pdf (`REGISTER ADMIN/NODE`) |
 | **Startup Permissions** | `config.secure_startup()` enforces `0600` on `.env` | POSIX file permissions | **Active** | Security Best Practices |
 | **Authorization Gate** | `mcp_factory._PRIVILEGE_SATISFIES` filters tools by SP privilege | `QUERY ADMIN <id> FORMAT=DETAILED` | **Active** | b_srv_admin_ref_linux.pdf (`QUERY ADMIN`) |

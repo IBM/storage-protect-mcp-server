@@ -26,5 +26,9 @@ SSLREQUIRED         Yes
 * ── Password storage ──────────────────────────
 * PASSWORDACCESS GENERATE stores the password in an encrypted stash.
 * Run dsmadmc once interactively to populate the stash, then the
-* MCP server no longer needs -PA= on the command line.
+* MCP server no longer needs a password on the command line.
+* The MCP server never uses -PA=. By default it passes a per-call
+* -CREDENTIALSFILE (CRED-2); this works together with -SE= and with
+* PASSWORDACCESS GENERATE in the same stanza, so delegated (dynamic)
+* sessions keep working when the stash is enabled for service accounts.
 PASSWORDACCESS      GENERATE

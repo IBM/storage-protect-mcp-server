@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefinePolicySet(BaseCommand):
     @property
@@ -164,7 +164,7 @@ class DeletePolicySet(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE POLICYSET {arguments['domain_name']} {arguments['policy_set_name']}")
 
-class QueryPolicySet(BaseCommand):
+class QueryPolicySet(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_policy_set"

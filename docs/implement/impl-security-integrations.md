@@ -282,7 +282,8 @@ class OIDCBearerMiddleware(BaseHTTPMiddleware):
         request.state.mcp_privilege = privilege
         request.state.mcp_subject   = payload.get("sub", "unknown")
         request.state.mcp_exp       = float(payload.get("exp", 0.0))
-        # OA-8: Populate ASGI-standard scope["user"] for native SDK session owner compatibility
+        # OA-8: plain dict kept for downstream use only. The SDK's native session-owner check is NOT engaged
+        # by this value (it requires an SDK AuthenticatedUser); ownership is enforced by StreamOwnershipRegistry.
         scope = request.scope
         scope["user"] = {
             "sub": request.state.mcp_subject,
@@ -729,41 +730,20 @@ class DefineConnection(BaseCommand):
         return stdout
 ```
 
-### `DsmAdmcWrapper.execute_silent()` — suppress command logging
+### `DsmAdmcWrapper.execute_silent()` — suppress command logging and keep secrets out of argv
 
-```python
-# src/sp_mcp_server/cli_wrapper.py — add to DsmAdmcWrapper
+`execute_silent()` is specified in full in [`impl-security-identity-credentials.md § CRED-2`](impl-security-identity-credentials.md) (`_run(..., secret_command=True)`). In summary:
 
-def execute_silent(self, command: str) -> Tuple[str, str, int]:
-    """
-    INT-3: Execute a command without logging the command string.
-    Use for commands that contain resolved secrets (e.g. DEFINE CONNECTION).
-    """
-    if not self.config.validate():
-        return "", "Configuration incomplete.", 1
+* The credential is resolved as before: explicit or delegated (`current_execution_credentials`) credentials override the configured service account; otherwise `credential_for(self._privilege)` — not a fixed "system" account.
+* Credentials reach `dsmadmc` through a per-call `-CREDENTIALSFILE` (or the stash for service accounts when `SP_MCP_USE_PASSWORD_STASH=1`). **`-PA=` is never built.**
+* The command text itself contains the secret here (for example `DEFINE CONNECTION … ACCESSKEY=…`). It is written to a `0600` macro file in the private credential directory and executed with the documented `MACRO` command, so the secret is absent from argv as well as from the logs:
 
-    cred = self.config.credential_for("system")
-    use_stash = os.environ.get("SP_MCP_USE_PASSWORD_STASH", "0") == "1"
-    args = [self.executable, "-NOConfirm", "-DATAONLY=YES",
-            f"-ID={cred.admin_id}", "-COMMAdelimited"]
-    if not use_stash:
-        args.insert(4, f"-PA={cred.admin_password}")
+  ```
+  dsmadmc -credentialsfile=<per-call file> -NOConfirm -DATAONLY=YES -COMMAdelimited macro <macro-file>
+  ```
 
-    args.extend(command.split())
-
-    # Intentionally NO logger.info/debug of the command string
-    logger.info("Executing silent dsmadmc command (credentials in command; not logged)")
-    try:
-        process = subprocess.run(args, capture_output=True, text=True,
-                                 check=False, timeout=30)
-        return process.stdout, process.stderr, process.returncode
-    except subprocess.TimeoutExpired:
-        return "", "Command timed out", 124
-    except FileNotFoundError:
-        return "", "dsmadmc not found", 127
-    except Exception as e:
-        return "", str(e), 1
-```
+* Values that macro processing would alter (`%<digit>`, `/*`, `*/`, a trailing `-`) are rejected with `VALIDATION_ERROR`, not escaped.
+* Intentionally **no** logging of the command string; the call timeout is honoured and both files are removed in `finally`.
 
 ### Registering secrets in the keyring (one-time setup)
 
