@@ -1,6 +1,6 @@
 from typing import Any, Dict
 import logging
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 # Configure logger for admin operations
 logger = logging.getLogger(__name__)
@@ -255,7 +255,6 @@ class RegisterLicense(BaseCommand):
         return (
             "- Description: Registers a new **Software License** key from a specified file.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- file_path (Required): The full path to the license file on the server.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the license was registered."
@@ -284,7 +283,6 @@ class DeleteAdmin(BaseCommand):
         return (
             "- Description: Deletes an **Administrator** account.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- admin_name (Required): The name of the administrator to delete.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the administrator was deleted."
@@ -317,7 +315,7 @@ class DeleteAdmin(BaseCommand):
         logger.info(f"Deleting administrator account: {admin_name}")
         return self._execute_simple_query(f"REMOVE ADMIN {admin_name}")
 
-class QueryAdminUser(BaseCommand):
+class QueryAdminUser(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_admin_user"
@@ -353,7 +351,7 @@ class QueryAdminUser(BaseCommand):
             cmd += f" {arguments['admin_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryLicenseInfo(BaseCommand):
+class QueryLicenseInfo(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_license_info"

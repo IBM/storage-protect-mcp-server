@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class MoveDataContainer(BaseCommand):
     @property
@@ -129,7 +129,7 @@ class ReclaimStorageSpace(BaseCommand):
         if arguments.get("threshold"): cmd += f" THRESHOLD={arguments['threshold']}"
         return self._execute_simple_query(cmd)
 
-class QueryBackgroundJob(BaseCommand):
+class QueryBackgroundJob(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_background_job"
@@ -165,7 +165,7 @@ class QueryBackgroundJob(BaseCommand):
             cmd += f" {arguments['job_id']}"
         return self._execute_simple_query(cmd)
 
-class QueryExportJob(BaseCommand):
+class QueryExportJob(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_export_job"
@@ -178,7 +178,6 @@ class QueryExportJob(BaseCommand):
         return (
             "Query for active or suspended export operations (data movement out of system).\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Optional): node_name to filter export jobs.\n\n"
             "**Output Parameters**:\n"
             "- Process ID: The background job ID.\n"
@@ -201,7 +200,7 @@ class QueryExportJob(BaseCommand):
             cmd += f" NODE={arguments['client_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryMaintenanceJob(BaseCommand):
+class QueryMaintenanceJob(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_maintenance_job"
@@ -236,7 +235,7 @@ class QueryMaintenanceJob(BaseCommand):
             cmd += f" {arguments['job_id']}"
         return self._execute_simple_query(cmd)
 
-class QueryRestoreJob(BaseCommand):
+class QueryRestoreJob(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_restore_job"

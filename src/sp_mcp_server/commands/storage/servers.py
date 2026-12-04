@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
-class QueryTargetServer(BaseCommand):
+class QueryTargetServer(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_target_server"
@@ -36,7 +36,7 @@ class QueryTargetServer(BaseCommand):
             cmd += f" {arguments['server_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryServerGroup(BaseCommand):
+class QueryServerGroup(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_server_group"

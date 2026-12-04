@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineDeviceClass(BaseCommand):
     @property
@@ -55,8 +55,7 @@ class UpdateDeviceClass(BaseCommand):
         return (
             "- Description: Updates a **Device Class** definition.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
-            "- devclass_name (Required): The device class name.\n"
+            "- device_class_name (Required): The device class name.\n"
             "- mount_limit (Optional): Max number of mounts allowed (DRIVES or number).\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the device class was updated."
@@ -88,8 +87,7 @@ class DeleteDeviceClass(BaseCommand):
         return (
             "- Description: Deletes a **Device Class** definition.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
-            "- devclass_name (Required): The name of the device class to delete.\n"
+            "- device_class_name (Required): The name of the device class to delete.\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the device class was deleted."
         )
@@ -105,7 +103,7 @@ class DeleteDeviceClass(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE DEVCLASS {arguments['device_class_name']}")
 
-class QueryDeviceType(BaseCommand):
+class QueryDeviceType(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_device_type"
@@ -118,7 +116,6 @@ class QueryDeviceType(BaseCommand):
         return (
             "- Description: Display information about device types (Device Classes) used for storage.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- device_type_name (Optional): Name of the device class.\n"
             "**Output Parameters**:\n"
             "- Device Class Name: Name of the device class.\n"
@@ -141,7 +138,7 @@ class QueryDeviceType(BaseCommand):
             cmd += f" {arguments['device_type_name']}"
         return self._execute_simple_query(cmd)
 
-class QuerySanDevices(BaseCommand):
+class QuerySanDevices(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_san_devices"
@@ -154,7 +151,6 @@ class QuerySanDevices(BaseCommand):
         return (
             "- Description: Query storage devices detected on the Storage Area Network (SAN).\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- None.\n"
             "**Output Parameters**:\n"
             "- Device Name: Name of the device.\n"

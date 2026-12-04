@@ -32,9 +32,10 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "mcp>=1.0.0,<2.0.0",
+    "mcp>=2.3.0,<2.4.0",
     "python-dotenv>=1.0.0",
-    "keyring>=24.0.0"
+    "keyring>=24.0.0",
+    "jsonschema>=4.20.0",
 ]
 
 [project.urls]
@@ -44,39 +45,53 @@ Repository = "https://github.com/IBM/ibm-storage-protect-mcp-server"
 Issues = "https://github.com/IBM/ibm-storage-protect-mcp-server/issues"
 
 [project.scripts]
-sp-mcp-server = "sp_mcp_server.main:main"
-mcp-server-clients-core = "sp_mcp_server.main_clients_core:main"
-mcp-server-clients-config = "sp_mcp_server.main_clients_config:main"
-mcp-server-storage-pools = "sp_mcp_server.main_storage_pools:main"
-mcp-server-storage-hardware = "sp_mcp_server.main_storage_hardware:main"
-mcp-server-storage-device = "sp_mcp_server.main_storage_device:main"
-mcp-server-policies-lifecycle = "sp_mcp_server.main_policies_lifecycle:main"
-mcp-server-policies-management = "sp_mcp_server.main_policies_management:main"
-mcp-server-system-admin = "sp_mcp_server.main_system_admin:main"
-mcp-server-system-config = "sp_mcp_server.main_system_config:main"
+sp-mcp-server = "sp_mcp_server.main:main_sync"
+mcp-server-clients = "sp_mcp_server.main_clients:main_sync"
+mcp-server-clients-core = "sp_mcp_server.main_clients_core:main_sync"
+mcp-server-clients-config = "sp_mcp_server.main_clients_config:main_sync"
+mcp-server-client-opts = "sp_mcp_server.main_client_opts:main_sync"
+mcp-server-storage = "sp_mcp_server.main_storage:main_sync"
+mcp-server-storage-pools = "sp_mcp_server.main_storage_pools:main_sync"
+mcp-server-storage-hardware = "sp_mcp_server.main_storage_hardware:main_sync"
+mcp-server-storage-device = "sp_mcp_server.main_storage_device:main_sync"
+mcp-server-devclass = "sp_mcp_server.main_devclass:main_sync"
+mcp-server-hardware = "sp_mcp_server.main_hardware:main_sync"
+mcp-server-pools = "sp_mcp_server.main_pools:main_sync"
+mcp-server-volumes = "sp_mcp_server.main_volumes:main_sync"
+mcp-server-policy = "sp_mcp_server.main_policy:main_sync"
+mcp-server-policies-lifecycle = "sp_mcp_server.main_policies_lifecycle:main_sync"
+mcp-server-policies-management = "sp_mcp_server.main_policies_management:main_sync"
+mcp-server-domains = "sp_mcp_server.main_domains:main_sync"
+mcp-server-schedules = "sp_mcp_server.main_schedules:main_sync"
+mcp-server-system = "sp_mcp_server.main_system:main_sync"
+mcp-server-system-admin = "sp_mcp_server.main_system_admin:main_sync"
+mcp-server-system-config = "sp_mcp_server.main_system_config:main_sync"
 mcp-server-ops = "sp_mcp_server.main_ops:main_sync"
-mcp-server-ops-protection = "sp_mcp_server.main_ops_protection:main"
-mcp-server-ops-maintenance = "sp_mcp_server.main_ops_maintenance:main"
-mcp-server-ops-rules = "sp_mcp_server.main_ops_rules:main"
+mcp-server-ops-protection = "sp_mcp_server.main_ops_protection:main_sync"
+mcp-server-ops-maintenance = "sp_mcp_server.main_ops_maintenance:main_sync"
+mcp-server-ops-rules = "sp_mcp_server.main_ops_rules:main_sync"
+mcp-server-retention = "sp_mcp_server.main_retention:main_sync"
 
 [project.optional-dependencies]
 test = [
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
+    "allure-pytest>=2.13.0",
 ]
 dev = [
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
+    "allure-pytest>=2.13.0",
     "black>=23.0.0",
     "ruff>=0.1.0",
     "mypy>=1.0.0",
 ]
 sse = [
-    "mcp[sse]",
-    "starlette>=0.27.0",
+    "mcp[sse]>=2.3.0,<2.4.0",
+    "starlette>=1.0.0",
     "uvicorn>=0.23.0",
     "httpx>=0.24.0",
-    "PyJWT>=2.8.0",
+    "PyJWT[crypto]>=2.8.0",
 ]
 
 [build-system]
@@ -93,3 +108,11 @@ package-dir = {"" = "src"}
 where = ["src"]
 include = ["sp_mcp_server*"]
 exclude = ["tests*"]
+
+[tool.pytest.ini_options]
+addopts = "-v"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::starlette.exceptions.StarletteDeprecationWarning",
+]

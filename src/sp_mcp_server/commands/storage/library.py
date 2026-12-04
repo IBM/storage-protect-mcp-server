@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineLibrary(BaseCommand):
     @property
@@ -120,7 +120,7 @@ class DeleteLibrary(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE LIBRARY {arguments['library_name']}")
 
-class QueryTapeLibrary(BaseCommand):
+class QueryTapeLibrary(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_tape_library"
@@ -133,7 +133,6 @@ class QueryTapeLibrary(BaseCommand):
         return (
             "- Description: Display information about tape libraries defined in the system.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- library_name (Optional): Name of the library.\n"
             "**Output Parameters**:\n"
             "- Library Name: Name of the library.\n"
@@ -156,7 +155,7 @@ class QueryTapeLibrary(BaseCommand):
             cmd += f" {arguments['library_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryLibraryVolume(BaseCommand):
+class QueryLibraryVolume(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_library_volume"

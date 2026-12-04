@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineNodeGroup(BaseCommand):
     @property
@@ -14,7 +14,6 @@ class DefineNodeGroup(BaseCommand):
         return (
             "Defines a **Node Group** in SP. Groups allow you to manage multiple Nodes collectively.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- group_name (Required): Name of the new Client Group.\n"
             "- description (Optional): Description of the group.\n"
             "**Output Parameters**:\n"
@@ -85,7 +84,6 @@ class UpdateNodeGroup(BaseCommand):
         return (
             "Updates an existing **Node Group**.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- group_name (Required): The name of the node group to update.\n"
             "- description (Optional): The new description for the group.\n"
             "**Output Parameters**:\n"
@@ -164,7 +162,7 @@ class DeleteNodeGroup(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE NODEGROUP {arguments['group_name']}")
 
-class QueryClientGroup(BaseCommand):
+class QueryClientGroup(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_client_group"
@@ -177,7 +175,6 @@ class QueryClientGroup(BaseCommand):
         return (
             "Query definitions of node groups.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- group_name (Optional): Name of the node group.\n\n"
             "**Output Parameters**:\n"
             "- Group Name: Name of the node group.\n"

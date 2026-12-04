@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
-class QueryDamagedData(BaseCommand):
+class QueryDamagedData(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_damaged_data"
@@ -47,7 +47,7 @@ class QueryDamagedData(BaseCommand):
             cmd += f" NODENAME={arguments['node_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryContainerCleanup(BaseCommand):
+class QueryContainerCleanup(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_container_cleanup"
@@ -80,7 +80,7 @@ class QueryContainerCleanup(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"QUERY CLEANUP {arguments['pool_name']}")
 
-class QueryContainerConversion(BaseCommand):
+class QueryContainerConversion(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_container_conversion"
@@ -109,7 +109,7 @@ class QueryContainerConversion(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY CONVERSION")
 
-class QueryDeduplicationStats(BaseCommand):
+class QueryDeduplicationStats(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_deduplication_stats"
@@ -145,7 +145,7 @@ class QueryDeduplicationStats(BaseCommand):
             cmd += f" STGPOOL={arguments['container_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryExtentUpdates(BaseCommand):
+class QueryExtentUpdates(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_extent_updates"
@@ -177,7 +177,7 @@ class QueryExtentUpdates(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"QUERY EXTENTUPDATES {arguments['pool_name']}")
 
-class QueryShreddingStatus(BaseCommand):
+class QueryShreddingStatus(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_shredding_status"

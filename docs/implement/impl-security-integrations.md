@@ -211,26 +211,25 @@ class OIDCBearerMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app, issuer: str, audience: str):
         super().__init__(app)
-        self.issuer   = issuer.rstrip("/")
+        self.raw_issuer = issuer
         self.audience = audience
-        self._jwks_uri: Optional[str] = None
-        self._jwks: Optional[dict]    = None
+        self._jwks_client: Optional[jwt.PyJWKClient] = None
+        self._init_lock = asyncio.Lock()
 
-    async def _get_jwks(self) -> dict:
-        """Fetch and cache the OIDC JWKS (JSON Web Key Set)."""
-        if self._jwks is not None:
-            return self._jwks
-
-        discovery_url = f"{self.issuer}/.well-known/openid-configuration"
-        async with httpx.AsyncClient() as client:
-            disc = await client.get(discovery_url, timeout=10)
-            disc.raise_for_status()
-            self._jwks_uri = disc.json()["jwks_uri"]
-
-            jwks = await client.get(self._jwks_uri, timeout=10)
-            jwks.raise_for_status()
-            self._jwks = jwks.json()
-        return self._jwks
+    async def _get_jwks_client(self) -> jwt.PyJWKClient:
+        """Fetch OIDC discovery doc and initialize a cached PyJWKClient once."""
+        if self._jwks_client is not None:
+            return self._jwks_client
+        async with self._init_lock:
+            if self._jwks_client is None:
+                discovery_url = f"{self.raw_issuer.rstrip('/')}/.well-known/openid-configuration"
+                async with httpx.AsyncClient() as client:
+                    disc = await client.get(discovery_url, timeout=10)
+                    disc.raise_for_status()
+                    jwks_uri = disc.json()["jwks_uri"]
+                import jwt
+                self._jwks_client = jwt.PyJWKClient(jwks_uri, cache_keys=True, max_cached_keys=16)
+        return self._jwks_client
 
     async def dispatch(self, request: Request, call_next):
         # Skip health-check endpoint
@@ -247,28 +246,33 @@ class OIDCBearerMiddleware(BaseHTTPMiddleware):
 
         token = auth_header[len("Bearer "):]
         try:
-            import jwt  # pyjwt
-            jwks = await self._get_jwks()
-            jwks_client = jwt.PyJWKClient(self._jwks_uri)
-            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            import jwt  # requires PyJWT[crypto]>=2.8.0
+            jwks_client = await self._get_jwks_client()
+            # Non-blocking key fetch via thread pool
+            signing_key = await asyncio.to_thread(jwks_client.get_signing_key_from_jwt, token)
 
+            # Accept issuer with or without trailing slash
+            valid_issuers = {self.raw_issuer, self.raw_issuer.rstrip("/"), self.raw_issuer.rstrip("/") + "/"}
             payload = jwt.decode(
                 token,
                 signing_key.key,
                 algorithms=["RS256", "ES256"],
                 audience=self.audience,
-                issuer=self.issuer,
-                options={"require": ["exp", "iat", "sub", "scope"]}
+                options={"require": ["exp", "iat", "sub"], "verify_iss": False}
             )
+            if payload.get("iss") not in valid_issuers:
+                raise jwt.InvalidIssuerError(f"Invalid issuer: {payload.get('iss')}")
+
         except Exception as exc:
             logger.warning("INT-2: Token validation failed: %s", exc)
             return JSONResponse(
-                {"error": "invalid_token", "message": str(exc)},
+                {"error": "invalid_token", "message": "Authentication failed: invalid or expired token."},
                 status_code=401
             )
 
-        # Resolve privilege from token scopes
-        scopes = payload.get("scope", "").split()
+        # Resolve privilege from token scopes (support string, list, and Azure AD 'scp')
+        raw_scope = payload.get("scope") or payload.get("scp") or []
+        scopes = raw_scope if isinstance(raw_scope, list) else str(raw_scope).split()
         privilege = "any"
         for scope in scopes:
             tier = SCOPE_PRIVILEGE_MAP.get(scope)
@@ -277,9 +281,22 @@ class OIDCBearerMiddleware(BaseHTTPMiddleware):
 
         request.state.mcp_privilege = privilege
         request.state.mcp_subject   = payload.get("sub", "unknown")
+        request.state.mcp_exp       = float(payload.get("exp", 0.0))
+        # OA-8: plain dict kept for downstream use only. The SDK's native session-owner check is NOT engaged
+        # by this value (it requires an SDK AuthenticatedUser); ownership is enforced by StreamOwnershipRegistry.
+        scope = request.scope
+        scope["user"] = {
+            "sub": request.state.mcp_subject,
+            "privilege": privilege,
+            "exp": request.state.mcp_exp,
+            "auth_model": "oidc",
+        }
+        # Propagate OIDC subject into task context for audit and dynamic session binding (DAUTH-10 / POL-4)
+        current_audit_user.set(request.state.mcp_subject)
+        current_request_privilege.set(privilege)
         logger.info(
-            "INT-2: Authenticated subject='%s' privilege='%s' scopes=%s",
-            request.state.mcp_subject, privilege, scopes
+            "INT-2: Authenticated subject='%s' privilege='%s' exp=%f scopes=%s",
+            request.state.mcp_subject, privilege, request.state.mcp_exp, scopes
         )
         return await call_next(request)
 
@@ -289,23 +306,137 @@ def _privilege_rank(p: str) -> int:
     return order.get(p, 0)
 
 
+@dataclass
+class SSESessionContext:
+    """OA-8: Active live authorization context for an SSE stream."""
+    stream_id: str
+    owner_sub: str
+    active_privilege: str
+    active_exp: float
+    active_auth_model: str
+    created_at: float
+    last_post_at: float
+
+
 def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str) -> Starlette:
     """
     Wrap an MCP server in a Starlette app with OIDC bearer auth middleware.
     The MCP server's SSE handler is mounted at /mcp.
+    Note: SseServerTransport uses relative "messages" endpoint to correctly
+    advertise "/mcp/messages" under the "/mcp" mount (DAUTH-10).
+    Enforces DAUTH-11: stream ownership validation on POST messages.
+    Enforces OA-8: live session context synchronization & call-time token expiration.
     """
     from mcp.server.sse import SseServerTransport
+    from threading import RLock
 
-    sse_transport = SseServerTransport("/mcp/messages")
+    sse_transport = SseServerTransport("messages")
+    _sse_stream_owners: dict[str, str] = {}
+    _sse_session_contexts: dict[str, SSESessionContext] = {}
+    _sse_owners_lock = RLock()
+
+    def record_stream_owner(session_id: str, oidc_subject: str, privilege: str = "any", exp: float = 0.0) -> None:
+        with _sse_owners_lock:
+            now = time.time()
+            _sse_stream_owners[session_id] = oidc_subject
+            ctx = SSESessionContext(
+                stream_id=session_id,
+                owner_sub=oidc_subject,
+                active_privilege=privilege,
+                active_exp=exp,
+                active_auth_model="oidc",
+                created_at=now,
+                last_post_at=now,
+            )
+            _sse_session_contexts[session_id] = ctx
+            sid_clean = session_id.replace("-", "")
+            if sid_clean != session_id:
+                _sse_stream_owners[sid_clean] = oidc_subject
+                _sse_session_contexts[sid_clean] = ctx
+
+    def update_stream_context(session_id: str, privilege: str, exp: float) -> Optional[SSESessionContext]:
+        with _sse_owners_lock:
+            ctx = _sse_session_contexts.get(session_id) or _sse_session_contexts.get(session_id.replace("-", ""))
+            if ctx:
+                ctx.active_privilege = privilege
+                ctx.active_exp = exp
+                ctx.last_post_at = time.time()
+            return ctx
+
+    def remove_stream_owner(session_id: str) -> None:
+        with _sse_owners_lock:
+            _sse_stream_owners.pop(session_id, None)
+            _sse_stream_owners.pop(session_id.replace("-", ""), None)
+            _sse_session_contexts.pop(session_id, None)
+            _sse_session_contexts.pop(session_id.replace("-", ""), None)
+
+    def get_stream_owner(session_id: str) -> Optional[str]:
+        with _sse_owners_lock:
+            return _sse_stream_owners.get(session_id) or _sse_stream_owners.get(session_id.replace("-", ""))
+
+    def get_sse_session_context(session_id: str) -> Optional[SSESessionContext]:
+        with _sse_owners_lock:
+            return _sse_session_contexts.get(session_id) or _sse_session_contexts.get(session_id.replace("-", ""))
 
     async def handle_sse(request: Request):
-        async with sse_transport.connect_sse(
-            request.scope, request.receive, request._send
-        ) as streams:
-            await mcp_server.run(
-                streams[0], streams[1],
-                mcp_server.create_initialization_options()
-            )
+        conn_id = request.query_params.get("session_id") or str(id(request))
+        caller_sub = request.scope.get("state", {}).get("mcp_subject", "unknown")
+        caller_priv = request.scope.get("state", {}).get("mcp_privilege", "any")
+        caller_exp = request.scope.get("state", {}).get("mcp_exp", 0.0)
+        record_stream_owner(str(conn_id), caller_sub, caller_priv, caller_exp)
+        token = current_connection_id.set(str(conn_id))
+        try:
+            async with sse_transport.connect_sse(
+                request.scope, request.receive, request._send
+            ) as streams:
+                await mcp_server.run(
+                    streams[0], streams[1],
+                    mcp_server.create_initialization_options()
+                )
+        finally:
+            remove_stream_owner(str(conn_id))
+            current_connection_id.reset(token)
+
+    async def guarded_post_messages(scope, receive, send):
+        """
+        DAUTH-11 & OA-8: Enforce stream ownership and synchronize live session context;
+        reject POSTs where caller != stream owner with HTTP 403 Forbidden.
+        """
+        from urllib.parse import parse_qs
+        request = Request(scope, receive, send)
+        qs = parse_qs(request.url.query)
+        session_id_vals = qs.get("session_id")
+        target_sid = session_id_vals[0] if session_id_vals else None
+        caller_sub = scope.get("state", {}).get("mcp_subject")
+        caller_priv = scope.get("state", {}).get("mcp_privilege", "any")
+        caller_exp = scope.get("state", {}).get("mcp_exp", 0.0)
+
+        if target_sid:
+            owner_sub = get_stream_owner(target_sid)
+            if owner_sub and caller_sub and owner_sub != caller_sub:
+                logger.warning(
+                    "SECURITY: Cross-client SSE POST injection attempt! "
+                    "Caller '%s' targeted stream owned by '%s'.",
+                    caller_sub, owner_sub,
+                )
+                response = JSONResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "error": {
+                            "code": -32001,
+                            "message": "Forbidden: stream does not belong to authenticated user.",
+                        },
+                        "id": None,
+                    },
+                    status_code=403,
+                )
+                await response(scope, receive, send)
+                return
+
+            # OA-8: Synchronize live session context with incoming POST claims
+            update_stream_context(target_sid, caller_priv, caller_exp)
+
+        await sse_transport.handle_post_message(scope, receive, send)
 
     async def health(_: Request):
         return JSONResponse({"status": "ok"})
@@ -315,7 +446,7 @@ def create_http_app(mcp_server, oidc_issuer: str, oidc_audience: str) -> Starlet
             Route("/health", health),
             Mount("/mcp", routes=[
                 Route("/sse",      handle_sse),
-                Mount("/messages", app=sse_transport.handle_post_message),
+                Mount("/messages", app=guarded_post_messages),
             ]),
         ]
     )
@@ -599,41 +730,20 @@ class DefineConnection(BaseCommand):
         return stdout
 ```
 
-### `DsmAdmcWrapper.execute_silent()` — suppress command logging
+### `DsmAdmcWrapper.execute_silent()` — suppress command logging and keep secrets out of argv
 
-```python
-# src/sp_mcp_server/cli_wrapper.py — add to DsmAdmcWrapper
+`execute_silent()` is specified in full in [`impl-security-identity-credentials.md § CRED-2`](impl-security-identity-credentials.md) (`_run(..., secret_command=True)`). In summary:
 
-def execute_silent(self, command: str) -> Tuple[str, str, int]:
-    """
-    INT-3: Execute a command without logging the command string.
-    Use for commands that contain resolved secrets (e.g. DEFINE CONNECTION).
-    """
-    if not self.config.validate():
-        return "", "Configuration incomplete.", 1
+* The credential is resolved as before: explicit or delegated (`current_execution_credentials`) credentials override the configured service account; otherwise `credential_for(self._privilege)` — not a fixed "system" account.
+* Credentials reach `dsmadmc` through a per-call `-CREDENTIALSFILE` (or the stash for service accounts when `SP_MCP_USE_PASSWORD_STASH=1`). **`-PA=` is never built.**
+* The command text itself contains the secret here (for example `DEFINE CONNECTION … ACCESSKEY=…`). It is written to a `0600` macro file in the private credential directory and executed with the documented `MACRO` command, so the secret is absent from argv as well as from the logs:
 
-    cred = self.config.credential_for("system")
-    use_stash = os.environ.get("SP_MCP_USE_PASSWORD_STASH", "0") == "1"
-    args = [self.executable, "-NOConfirm", "-DATAONLY=YES",
-            f"-ID={cred.admin_id}", "-COMMAdelimited"]
-    if not use_stash:
-        args.insert(4, f"-PA={cred.admin_password}")
+  ```
+  dsmadmc -credentialsfile=<per-call file> -NOConfirm -DATAONLY=YES -COMMAdelimited macro <macro-file>
+  ```
 
-    args.extend(command.split())
-
-    # Intentionally NO logger.info/debug of the command string
-    logger.info("Executing silent dsmadmc command (credentials in command; not logged)")
-    try:
-        process = subprocess.run(args, capture_output=True, text=True,
-                                 check=False, timeout=30)
-        return process.stdout, process.stderr, process.returncode
-    except subprocess.TimeoutExpired:
-        return "", "Command timed out", 124
-    except FileNotFoundError:
-        return "", "dsmadmc not found", 127
-    except Exception as e:
-        return "", str(e), 1
-```
+* Values that macro processing would alter (`%<digit>`, `/*`, `*/`, a trailing `-`) are rejected with `VALIDATION_ERROR`, not escaped.
+* Intentionally **no** logging of the command string; the call timeout is honoured and both files are removed in `finally`.
 
 ### Registering secrets in the keyring (one-time setup)
 
@@ -981,5 +1091,5 @@ python3 -m sp_mcp_server.main --transport http --port 8443
 
 ### Automated test coverage
 
-[`tests/test_security_controls.py::TestHttpTransportTLS`](../../tests/test_security_controls.py)
+[`tests/test_sec_startup.py::TestHttpTransportTLS`](../../tests/test_sec_startup.py)
 

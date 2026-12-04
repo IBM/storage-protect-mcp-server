@@ -1,7 +1,15 @@
 from typing import Any, Dict, List
-from .base import BaseServermonCommand
+from .base import BaseServermonCommand, SPValidationError
+
+# C-14: servermon options accepted from clients. The full option set is unconfirmed
+# [needs live-server / IBM-documentation confirmation]; extend only from the reference.
+SERVERMON_ALLOWED_ARGS = frozenset({"-standard", "-dbonly"})
+SERVERMON_MAX_ARGS = 8
 
 class RunServerMon(BaseServermonCommand):
+    # Diagnostic collection only; does not change Storage Protect state.
+    is_read_only = True
+
     @property
     def name(self) -> str:
         return "run_servermon"
@@ -31,12 +39,25 @@ class RunServerMon(BaseServermonCommand):
             "properties": {
                 "args": {
                     "type": "array",
-                    "items": {"type": "string"},
+                    "items": {"type": "string", "enum": sorted(SERVERMON_ALLOWED_ARGS)},
+                    "maxItems": SERVERMON_MAX_ARGS,
                     "description": "Arguments to pass to servermon."
                 }
             }
         }
         
-    def execute(self, arguments: Dict[str, Any]) -> str:
+    def validate(self, arguments: Dict[str, Any]) -> None:
+        super().validate(arguments)
         args = arguments.get("args", [])
+        if args in (None, ""):
+            return
+        if (
+            not isinstance(args, list)
+            or len(args) > SERVERMON_MAX_ARGS
+            or any(not isinstance(a, str) or a not in SERVERMON_ALLOWED_ARGS for a in args)
+        ):
+            raise SPValidationError("args")
+
+    def execute(self, arguments: Dict[str, Any]) -> str:
+        args = arguments.get("args") or []
         return self._execute_servermon(args)

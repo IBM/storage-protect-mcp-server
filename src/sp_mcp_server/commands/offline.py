@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from .base import BaseOfflineCommand
+from .base import BaseOfflineCommand, ReadOnlyQuery
 
-class QueryOfflineDBSpace(BaseOfflineCommand):
+class QueryOfflineDBSpace(ReadOnlyQuery, BaseOfflineCommand):
     @property
     def name(self) -> str:
         return "query_offline_db_space"
@@ -31,7 +31,7 @@ class QueryOfflineDBSpace(BaseOfflineCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_utility("DISPLAY DBSPACE")
 
-class QueryOfflineLog(BaseOfflineCommand):
+class QueryOfflineLog(ReadOnlyQuery, BaseOfflineCommand):
     @property
     def name(self) -> str:
         return "query_offline_log"

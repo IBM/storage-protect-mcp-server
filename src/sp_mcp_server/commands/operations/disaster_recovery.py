@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
-class QueryDRStatus(BaseCommand):
+class QueryDRStatus(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_dr_status"
@@ -30,7 +30,7 @@ class QueryDRStatus(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY DRMSTATUS")
 
-class QueryDRMedia(BaseCommand):
+class QueryDRMedia(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_dr_media"
@@ -65,7 +65,7 @@ class QueryDRMedia(BaseCommand):
             cmd += f" {arguments['source_db']}"
         return self._execute_simple_query(cmd)
 
-class QueryRecoveryPlanFile(BaseCommand):
+class QueryRecoveryPlanFile(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_recovery_plan_file"
@@ -125,7 +125,7 @@ class QueryRecoveryPlanFile(BaseCommand):
             cmd += f" Format={arguments['format']}"
         return self._execute_simple_query(cmd)
 
-class QueryRecoveryPlanFileContent(BaseCommand):
+class QueryRecoveryPlanFileContent(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_recovery_plan_file_content"

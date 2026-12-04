@@ -21,6 +21,7 @@ The policy controls below are implemented in source, but their complete status d
 | Identity-enriched audit payload (`user=<sub_or_id>`) in scratchpad entries | NR-1 | NR-1 |
 | Strict audit fail-closed enforcement via `SP_MCP_STRICT_AUDIT=1` | NR-4 | NR-4 |
 | Standardized ISO 8601 UTC timestamp format (`%Y-%m-%dT%H:%M:%SZ`) in logging | NR-5 | NR-5 |
+| Command argument validation (`validate_sp_identifier`, schema `pattern`/`enum`, wrapper backstop) — **partially implemented** | SEC-INJECT | — |
 
 ---
 
@@ -102,6 +103,32 @@ flowchart LR
 
 POL-3 is a **warning**, not a hard failure. The server starts regardless — the check is advisory because the operator may have a valid reason for not enabling lockout in a test environment.
 
+### Command Argument Validation (SEC-INJECT)
+
+**Status: Implemented & Tested.** Every concrete command class is validated centrally: `BaseCommand.__init_subclass__` wraps each `execute` so that `prepare_arguments` → `validate` (argument-name tables `SP_FIELD_KINDS`, `SP_LIST_FIELDS`, `SP_TOKEN_FIELDS`, text tables, plus type/range checks for `integer`/`number` arguments) runs before the command body, and the dispatcher in `handle_call_tool` calls `validate` before any audit entry or subprocess exists. See [`commands/base.py`](../../src/sp_mcp_server/commands/base.py).
+
+**Threat.** Tool arguments are concatenated into a single `dsmadmc` command string and then re-tokenised by the CLI wrapper (`shlex.split`). Whitespace, `;`, quotes, `=` or option-like tokens inside a value can add parameters (for example `WAIT=YES`, `FORCE=YES`) or change the target object (CWE-88 / CWE-78 class). `shlex.split` is tokenisation, not escaping, and must not be relied on as a defence.
+
+**Defence layers (all three are required):**
+
+| Layer | Where | Rule |
+|-------|-------|------|
+| Schema | Each tool's `args_schema` | Every string that becomes an SP object name declares `pattern` and `maxLength` from constants defined once in `base.py`; every closed set (`WAIT`, `TYPE`, `FORCE`, keyword choices) declares `enum`; numerics declare `minimum`/`maximum`. The MCP SDK validates `inputSchema` with `jsonschema` before dispatch. `format` is **not** enforced by default `jsonschema`; do not use a custom `format` name unless a format checker is installed. |
+| Execution (authoritative) | Command build time | Names pass `validate_sp_identifier(value, field, kind)`, where `kind` selects the length limit; free text passes `sanitize_sp_description`. Validation is applied centrally by `BaseCommand.__init_subclass__` (`prepare_arguments` → `validate`), so a new command cannot omit it. It is keyed by argument name, not by position in a command template; an argument whose name is in no table falls back to the control-character check only. |
+| Wrapper (backstop) | `DsmAdmcWrapper` | Reject commands containing control characters or newlines, and reject values that begin with `-` where a positional object name is expected. |
+
+**Name rule table (owned by this document).** SP limits differ per object type and allow `+` and `&`. The rules below are enforced as **policy** (G-2): they are intentionally strict and have not been confirmed against a live Storage Protect release. A name that a particular release accepts but that exceeds these limits (for example a stgpool name longer than 30 characters) is refused by design; to accept it, change `SP_NAME_MAX` in `base.py` and this table together. The `generic` kind (64 characters) is an upper bound chosen here, not a documented SP limit.
+
+| Object kind (`kind`) | Max length | Notes |
+|----------------------|-----------|-------|
+| administrator, node | 64 | |
+| device class, drive, library, management class, policy domain, profile, schedule, script, backup set, storage pool | 30 | |
+| Permitted characters | `A-Za-z0-9 _ . - + &` | Verify per object type; add further characters only after confirmation |
+
+**Coverage rule.** A test iterates every registered tool class and, for each parameter that is interpolated into a command, asserts that the schema declares `pattern` or `enum`. A second test feeds injection payloads (`"a WAIT=YES"`, `"x;DELETE ..."`, `"\n"`, a leading `-`) and asserts rejection without any subprocess call. The audit of all `execute()` implementations becomes a checklist generated from this test.
+
+**Error contract.** Validation failures return a structured `VALIDATION_ERROR` result, are logged without the offending value, and never reach the POL-4 audit-correlation path. (Current behaviour: a plain `Error ...` string that echoes the rejected value; moving to the structured contract is part of this control.)
+
 ### Audit Trail Correlation & Non-Repudiation (POL-4 / RG-4 / NR-1 / NR-4 / NR-5)
 
 For every tool call whose `required_privilege` is `system`, `policy`, `storage`, or `operator` (all write operations), the `handle_call_tool` closure emits a `DEFINE SCRATCHPADENTRY` to the IBM SP activity log **before** executing the actual command.
@@ -161,6 +188,7 @@ The MCP server log records the same `corr=` value, creating a bidirectional cros
 | [`src/sp_mcp_server/commands/system/admin.py`](../../src/sp_mcp_server/commands/system/admin.py) | POL-2: `DefineAdmin.execute()` and `UpdateUser.execute()` pre-validate password |
 | [`src/sp_mcp_server/commands/clients/node.py`](../../src/sp_mcp_server/commands/clients/node.py) | POL-2: `RegisterNode.execute()` and `UpdateNode.execute()` pre-validate password |
 | [`src/sp_mcp_server/mcp_factory.py`](../../src/sp_mcp_server/mcp_factory.py) | POL-3: `_check_lockout_policy()` called at startup; POL-4 / NR-1 / NR-4 / NR-5: `current_audit_user` context, `_WRITE_PRIVILEGES`, ISO 8601 UTC format, strict audit fail-closed support |
+| [`src/sp_mcp_server/commands/base.py`](../../src/sp_mcp_server/commands/base.py) | SEC-INJECT: `validate_sp_identifier()`, `sanitize_sp_description()` (per-kind length table `SP_NAME_MAX`, `SP_FIELD_KINDS` tables, `BaseCommand.__init_subclass__` → `prepare_arguments` / `validate`) |
 | [`src/sp_mcp_server/http_server.py`](../../src/sp_mcp_server/http_server.py) | NR-1: Sets `current_audit_user` context variable from OIDC `sub` claim |
 
 ---

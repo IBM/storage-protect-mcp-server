@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
-class QuerySubscriber(BaseCommand):
+class QuerySubscriber(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_subscriber"
@@ -41,7 +41,7 @@ class QuerySubscriber(BaseCommand):
             cmd += f" PROFIle={arguments['profile_name']}"
         return self._execute_simple_query(cmd)
 
-class QuerySubscription(BaseCommand):
+class QuerySubscription(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_subscription"

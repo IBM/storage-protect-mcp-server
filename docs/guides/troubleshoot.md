@@ -134,7 +134,7 @@ Verify credentials and SP server connectivity. stderr: ANR2034E ...
 
 ```bash
 # 1. Test connectivity directly
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 
 # 2. If connectivity fails, check the port
 nc -zv your-sp-server.example.com 1500
@@ -293,7 +293,7 @@ transmitted in cleartext. Do not use this in production.
 
 This is logged as `ERROR` but startup continues. This is the expected behaviour when `SP_MCP_ALLOW_HTTP_PLAINTEXT=1` is set for a loopback-only test deployment.
 
-> **Never use this in production.** Bearer tokens transmitted over plaintext HTTP expose the OIDC token to any network observer.
+> **Loopback Restriction & Security Warning:** When running in plaintext test mode, the server strictly binds to loopback (`127.0.0.1`, configurable via `SP_MCP_HOST`) and aborts with `SECURITY [NET-4]` if asked to bind to public or wildcard (`0.0.0.0`) interfaces. Never use plaintext HTTP in production; bearer tokens transmitted over plaintext HTTP expose OIDC tokens to eavesdropping.
 
 ---
 
@@ -365,7 +365,7 @@ The `DEFINE SCRATCHPADENTRY MCP_AUDIT ...` command failed. Possible causes:
 
 ```bash
 # Test directly
-dsmadmc -id=mcp-svc-system -pa=<password> \
+dsmadmc -id=mcp-svc-system \
   "DEFINE SCRATCHPADENTRY TEST_WRITE DESCRIPTION=\"audit-test\""
 ```
 
@@ -692,7 +692,7 @@ cat $DSM_CONFIG | grep PASSWORDACCESS
 
 # Populate the stash (use the SERVERNAME from this host's dsm.sys)
 export DSM_CONFIG=/opt/sp-mcp-server/config/dsm.sys
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 
 # Verify stash works without -PA=
 dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
@@ -706,11 +706,11 @@ On the control host. The stash for all SP servers lives in `~mcp-runner/.tsm/` k
 export DSM_CONFIG=/opt/sp-mcp/config/dsm.sys
 
 # Populate for the affected SP server stanza (e.g. SP_SPSVR01)
-dsmadmc -id=mcp-svc-readonly  -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-operator  -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-storage   -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-policy    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-readonly -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-operator -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-storage -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-policy -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 
 # Verify stash works without -PA=
 dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
@@ -740,7 +740,7 @@ grep TCPSERVERADDRESS /opt/sp-mcp-server/.env
 nc -zv localhost 1500
 
 # 3. Test dsmadmc directly
-dsmadmc -id=mcp-svc-system -pa=<password> \
+dsmadmc -id=mcp-svc-system \
         -tcpserveraddress=localhost -tcpport=1500 "QUERY STATUS"
 ```
 
@@ -756,7 +756,7 @@ nc -zv spsvr01.corp.example.com 1500
 # If this fails: open TCP 1500 from the control host to that SP server
 
 # 3. Test dsmadmc from the control host explicitly
-dsmadmc -id=mcp-svc-system -pa=<password> \
+dsmadmc -id=mcp-svc-system \
         -tcpserveraddress=spsvr01.corp.example.com \
         -tcpport=1500 "QUERY STATUS"
 
@@ -863,11 +863,11 @@ Check the output for `SECURITY [CRED-3]`, `SECURITY [NET-1]`, or `SECURITY [RG-1
 ```bash
 rm -rf ~mcp-runner/.tsm/
 export DSM_CONFIG=/opt/sp-mcp-server/config/dsm.sys
-dsmadmc -id=mcp-svc-readonly  -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-operator  -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-storage   -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-policy    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-readonly -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-operator -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-storage -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-policy -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
 ```
 
 **Remediation — Topology B:**
@@ -877,8 +877,8 @@ dsmadmc -id=mcp-svc-system    -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
 rm -rf ~mcp-runner/.tsm/
 export DSM_CONFIG=/opt/sp-mcp/config/dsm.sys
 # Repopulate for each stanza
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SPSVR01 "QUERY STATUS"
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SPSVR02 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR01 "QUERY STATUS"
+dsmadmc -id=mcp-svc-system -se=SP_SPSVR02 "QUERY STATUS"
 # Repeat for all five accounts × all SP server stanzas
 ```
 
@@ -978,13 +978,82 @@ The provided username or password was rejected by the IBM Storage Protect server
 ### Remediation
 1. Check administrator status and lock state on the SP server:
    ```
-   dsmadmc -id=admin -pa=<admin_pass> "QUERY ADMIN <username> FORMAT=DETAILED"
+   dsmadmc -id=admin "QUERY ADMIN <username> FORMAT=DETAILED"
    ```
 2. If the administrator is locked:
    ```
    UNLOCK ADMIN <username>
    ```
 3. Verify password policy compliance (`SET INVALIDPWLIMIT 5`).
+
+---
+
+### Symptom C — Repetitive `AUTHENTICATION_REQUIRED` in stdio Mode (Claude Desktop)
+
+#### Symptom
+The user provides valid credentials to `authenticate_session`, which returns `success: true`. However, the very next tool call (e.g. `query_node` or `query_status`) fails again with `AUTHENTICATION_REQUIRED`.
+
+#### Cause
+In single-client `stdio` mode, each MCP JSON-RPC tool call executes in an independent `asyncio.Task`. In builds missing the DAUTH-10 stdio fallback patch, the task-scoped `ContextVar` set by `authenticate_session` is lost when that task completes. Because stdio mode carries no network connection ID, the server fails to resolve the active lease and prompts again.
+
+#### Remediation
+1. Verify that your server deployment includes the DAUTH-10 deterministic stdio fallback patch (`connection_id="stdio"` and reverse chronological search).
+2. Ensure `SP_MCP_AUTH_MODE=dynamic` is explicitly configured in `.env`.
+3. If running a multi-user network deployment, switch to `--transport http` with OIDC bearer authentication (`SP_OIDC_ISSUER`).
+
+---
+
+### Symptom D — HTTP 403 Forbidden on SSE POST Messages (`/mcp/messages`)
+
+#### Symptom
+An HTTP POST to `/mcp/messages?session_id=<UUID>` returns HTTP 403 Forbidden with JSON-RPC error:
+```json
+{
+  "jsonrpc": "2.0",
+  "error": {
+    "code": -32001,
+    "message": "Forbidden: stream does not belong to authenticated user."
+  },
+  "id": null
+}
+```
+
+#### Cause
+Control DAUTH-11 enforces that messages dispatched to an SSE stream must originate from the OIDC principal that created the stream. This error indicates that the Bearer token presented in the POST request belongs to a different subject than the stream owner.
+
+#### Remediation
+1. Ensure your client application POSTs only to the SSE endpoint URL provided in the `endpoint` event received on its own SSE stream connection.
+2. Verify that your client does not reuse SSE stream session URLs across different user tokens or authentication sessions.
+
+---
+
+### Symptom E — AUTHENTICATION_REQUIRED or AUTHORIZATION_DENIED on Active SSE Stream
+
+#### Symptom
+A client with an established SSE stream submits an HTTP POST to `/mcp/messages?session_id=<UUID>` and receives an error payload:
+```json
+{
+  "is_error": true,
+  "error_type": "AUTHENTICATION_REQUIRED",
+  "message": "OIDC access token has expired. Please re-authenticate."
+}
+```
+or:
+```json
+{
+  "is_error": true,
+  "error_type": "AUTHORIZATION_DENIED",
+  "message": "OIDC token does not have the privilege required by this tool."
+}
+```
+
+#### Cause
+Control **`OA-8`** eliminates in-stream privilege retention by dynamically synchronizing the active authorization context on every incoming POST request. If the token expires during an open stream, or if the client submits a request with a token that lacks the required privilege tier (e.g. `mcp:read` attempting to invoke an operator or system tool), execution is blocked at runtime.
+
+#### Remediation
+1. Automate token renewal in your client application: refresh the OIDC Bearer token from your identity provider before its expiration (`exp`).
+2. Verify that the refreshed token includes the appropriate scope (`mcp:operator`, `mcp:storage`, `mcp:policy`, or `mcp:system`) required for the desired administrative operation.
+3. Pass the refreshed token in the `Authorization: Bearer <new_token>` header on subsequent POST requests.
 
 ---
 

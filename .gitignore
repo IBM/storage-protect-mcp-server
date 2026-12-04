@@ -75,3 +75,7 @@ config/*.kdb
 config/*.sth
 config/*.crl
 config/*.arm
+
+# Test reports (pytest --alluredir=allure-results --clean-alluredir)
+allure-results/
+allure-report/

@@ -80,7 +80,6 @@ class DeleteMachine(BaseCommand):
         return (
             "- Description: Deletes a **Machine** (Client) definition.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- machine_name (Required): The name of the machine to delete.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the machine was deleted."

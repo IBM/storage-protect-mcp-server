@@ -34,7 +34,10 @@ The MCP server supports two authentication operational models:
    The server connects to IBM SP using pre-configured service accounts stored in `.env` (0600), system keyring, or password stash (`dsm.sys PASSWORDACCESS GENERATE`). Ideal for automated pipelines, background daemons, and dedicated single-tenant bots.
 
 2. **Dynamic Challenge-Response (`SP_MCP_AUTH_MODE=dynamic`)**:
-   Interactive chat users (e.g. Claude Desktop) are challenged for administrator credentials when invoking their first tool. The MCP server verifies credentials using zero-trace silent execution (`dsmadmc execute_silent`), issues an ephemeral sliding-window session lease (default: 15 minutes), and binds the user's verified identity into forensic audit logs.
+   Interactive chat users (e.g. Claude Desktop) are challenged for administrator credentials when invoking their first tool. The MCP server verifies credentials using zero-trace silent execution (`dsmadmc execute_silent`), issues an ephemeral sliding-window session lease (default: 15 minutes, evaluated via monotonic clock), and binds the user's verified identity into forensic audit logs. In dynamic mode, all tools are registered at startup, and tool privileges are enforced at call time based on the active user lease.
+
+> **Security Advisory for Interactive AI Chats:**
+> When using Dynamic Challenge-Response, credentials provided in chat conversations pass through the AI model's context window. Use short-lived session leases, log out when finished via `logout_session`, and avoid using enterprise master passwords in interactive chat windows.
 
 ### Privilege Tiers and Tool Access
 
@@ -184,7 +187,7 @@ The MCP server handles credentials with several layered controls:
    ```
    Then remove `SP_ADMIN_PASSWORD_SYSTEM` from `.env`.
 
-3. **Password stash mode** — with `SP_MCP_USE_PASSWORD_STASH=1` in `.env` (after populating the `dsmadmc` stash), the `-PA=` argument is never passed to subprocess calls. Passwords do not appear in `/proc/<pid>/cmdline` or log files.
+3. **Credential delivery (CRED-2)** — *implemented; behaviour of a real `dsmadmc` confirmed (O-4b–O-4e): `-CREDENTIALSFILE` works together with `-SE=` and `PASSWORDACCESS GENERATE`, `dsmadmc` only reads the file, a bad or rejected file is an ordinary non-zero exit, and macro commands are not echoed with `-DATAONLY=YES`.* The server never puts a password (or ID) on the `dsmadmc` command line: each call uses a per-call, owner-only `-CREDENTIALSFILE` that is deleted afterwards, for service accounts and for users who authenticate dynamically (`authenticate_session`). `SP_MCP_USE_PASSWORD_STASH=1` (after populating the `dsmadmc` stash) remains an optional alternative for **service accounts**. Administrators configured for MFA cannot be used with `authenticate_session` under this design (IBM does not allow `-CREDENTIALSFILE` for MFA IDs). There is no `-PA=` fallback. The file uses IBM's documented layout (ID on line 1, password on line 2); an ID or password that is empty, contains a control character or has leading/trailing blanks cannot be written to it, so that call fails. See [`security-identity-credentials.md`](../design/security-identity-credentials.md#credential-delivery-to-dsmadmc-cred-2).
 
 4. **Silent execution for credential-bearing commands** — `REGISTER ADMIN`, `UPDATE ADMIN`, `REGISTER NODE`, `UPDATE NODE`, and `authenticate_session` commands that embed passwords use a silent execution path that suppresses command logging entirely (RG-3 / CRED-2). Passwords are never written to disk or logs.
 

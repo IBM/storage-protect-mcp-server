@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
-class QueryActiveSession(BaseCommand):
+class QueryActiveSession(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_active_session"
@@ -38,7 +38,7 @@ class QueryActiveSession(BaseCommand):
             cmd += f" {arguments['session_id']}"
         return self._execute_simple_query(cmd)
 
-class QueryDataOccupancy(BaseCommand):
+class QueryDataOccupancy(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_data_occupancy"
@@ -51,7 +51,6 @@ class QueryDataOccupancy(BaseCommand):
         return (
             "Display statistics on where node data is stored and how much space it occupies.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Optional): Node name to filter.\n"
             "- backup_volume (Optional): Specific backup volume/filespace name.\n\n"
             "**Output Parameters**:\n"
@@ -80,7 +79,7 @@ class QueryDataOccupancy(BaseCommand):
             cmd += f" {arguments['backup_volume']}"
         return self._execute_simple_query(cmd)
 
-class QueryAuditDataOccupancy(BaseCommand):
+class QueryAuditDataOccupancy(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_audit_data_occupancy"
@@ -93,7 +92,6 @@ class QueryAuditDataOccupancy(BaseCommand):
         return (
             "Query calculated total storage utilization for a node for audit purposes.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Optional): Node name to filter.\n\n"
             "**Output Parameters**:\n"
             "- Node Name: The node.\n"
@@ -117,7 +115,7 @@ class QueryAuditDataOccupancy(BaseCommand):
             cmd += f" {arguments['client_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryClientBackupVolume(BaseCommand):
+class QueryClientBackupVolume(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_client_backup_volume"
@@ -130,7 +128,6 @@ class QueryClientBackupVolume(BaseCommand):
         return (
             "Query information about node backup volumes (File Spaces). A backup volume represents a logical partition of data managed for a node (e.g., C: drive, /home, System State).\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Optional): Node name.\n"
             "- backup_volume (Optional): Backup volume/filespace name.\n\n"
             "**Output Parameters**:\n"
@@ -158,7 +155,7 @@ class QueryClientBackupVolume(BaseCommand):
             cmd += f" {arguments['backup_volume']}"
         return self._execute_simple_query(cmd)
 
-class QueryVirtualMountPoint(BaseCommand):
+class QueryVirtualMountPoint(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_virtual_mount_point"
@@ -171,7 +168,6 @@ class QueryVirtualMountPoint(BaseCommand):
         return (
             "Query virtual mount point mappings for nodes, which map local paths to virtual filespaces.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Optional): Node name.\n"
             "- virtual_path (Optional): Virtual mount point name.\n\n"
             "**Output Parameters**:\n"
@@ -198,7 +194,7 @@ class QueryVirtualMountPoint(BaseCommand):
             cmd += f" {arguments['virtual_path']}"
         return self._execute_simple_query(cmd)
 
-class QueryClientDataPlacement(BaseCommand):
+class QueryClientDataPlacement(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_client_data_placement"

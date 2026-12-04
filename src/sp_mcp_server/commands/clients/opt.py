@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineClientOptSet(BaseCommand):
     @property
@@ -243,7 +243,7 @@ class DeleteClientOpt(BaseCommand):
         if arguments.get("seq_number"): cmd += f" SEQNUMBER={arguments['seq_number']}"
         return self._execute_simple_query(cmd)
 
-class QueryClientOptionSet(BaseCommand):
+class QueryClientOptionSet(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_client_option_set"

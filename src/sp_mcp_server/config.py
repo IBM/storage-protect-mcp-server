@@ -2,7 +2,7 @@ import os
 import stat
 import logging
 from dataclasses import dataclass, field
-from typing import Optional, Dict
+from typing import Dict, FrozenSet, Iterable, List, Optional
 
 try:
     import keyring as _keyring
@@ -15,10 +15,47 @@ logger = logging.getLogger(__name__)
 
 _KEYRING_SERVICE = "ibm-sp-mcp-server"
 
-# Ordered from narrowest to broadest privilege.
-# credential_for() selects the narrowest credential that satisfies the
-# required_privilege of the loaded tool set.
+# ── Privilege hierarchy (single definition — ACC-2 / C-2) ────────────────────
+# Ordered from narrowest to broadest for display purposes only.  This tuple is NOT
+# a linear authorization order: Policy, Storage and Operator are independent classes;
+# System includes every class.  Authorization decisions must use
+# PRIVILEGE_SATISFIES / privilege_satisfies() / privilege_set_satisfies().
 PRIVILEGE_TIERS = ("any", "operator", "storage", "policy", "system")
+
+# granted tier -> set of required tiers it satisfies
+PRIVILEGE_SATISFIES: Dict[str, FrozenSet[str]] = {
+    "any":      frozenset({"any"}),
+    "operator": frozenset({"any", "operator"}),
+    "storage":  frozenset({"any", "storage"}),
+    "policy":   frozenset({"any", "policy"}),
+    "system":   frozenset(PRIVILEGE_TIERS),
+}
+
+
+def privilege_satisfies(granted: str, required: str) -> bool:
+    """True when a single granted tier satisfies *required*. Unknown tiers satisfy only 'any'."""
+    return required in PRIVILEGE_SATISFIES.get(granted, PRIVILEGE_SATISFIES["any"])
+
+
+def privilege_set_satisfies(granted: Iterable[str], required: str) -> bool:
+    """True when at least one tier in *granted* satisfies *required*."""
+    return any(privilege_satisfies(g, required) for g in granted)
+
+
+DEFAULT_MAX_TIMEOUT = 3600
+
+
+def get_max_timeout() -> int:
+    """Upper bound (seconds) for any command timeout; SP_MCP_MAX_TIMEOUT, default 3600 (C-10b).
+
+    Non-numeric or non-positive values fall back to the default.
+    """
+    raw = os.environ.get("SP_MCP_MAX_TIMEOUT", "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_TIMEOUT
+    return value if value > 0 else DEFAULT_MAX_TIMEOUT
 
 
 @dataclass
@@ -53,23 +90,29 @@ class ServerConfig:
 
     def credential_for(self, privilege: str) -> Optional[ModuleCredential]:
         """
-        Return the narrowest available credential that satisfies *privilege*.
+        Return the credential to use for a tool requiring *privilege* (CRED-1).
 
-        Walk from the requested tier down to 'any', return the first match.
-        Falls back to the legacy single credential if no per-module creds are set.
+        Resolution order (fail closed — a credential that does not satisfy the
+        requirement is never returned):
+          1. the exact tier;
+          2. for 'any', the narrowest read-capable account (operator, storage, policy);
+          3. the 'system' credential (System satisfies every class);
+          4. the legacy single credential (assumed to be system);
+          5. None.
         """
         if privilege not in PRIVILEGE_TIERS:
             raise ValueError(
                 f"Unknown privilege tier '{privilege}'. "
                 f"Valid values: {PRIVILEGE_TIERS}"
             )
-        # Walk from requested tier down to narrowest — prefer exact or closest match
-        search_order = PRIVILEGE_TIERS[: PRIVILEGE_TIERS.index(privilege) + 1]
-        for tier in reversed(search_order):
-            if tier in self.credentials:
-                return self.credentials[tier]
-
-        # Legacy fallback
+        if privilege in self.credentials:
+            return self.credentials[privilege]
+        if privilege == "any":
+            for tier in ("operator", "storage", "policy"):
+                if tier in self.credentials:
+                    return self.credentials[tier]
+        if "system" in self.credentials:
+            return self.credentials["system"]
         if self.admin_id and self.admin_password:
             return ModuleCredential(
                 admin_id=self.admin_id,
@@ -77,6 +120,17 @@ class ServerConfig:
                 privilege="system",   # assume worst-case for legacy config
             )
         return None
+
+    def distinct_service_account_ids(self) -> List[str]:
+        """Administrator IDs of all configured service accounts, de-duplicated, in tier order."""
+        ids: List[str] = []
+        for tier in PRIVILEGE_TIERS:
+            cred = self.credentials.get(tier)
+            if cred and cred.admin_id not in ids:
+                ids.append(cred.admin_id)
+        if self.admin_id and self.admin_password and self.admin_id not in ids:
+            ids.append(self.admin_id)
+        return ids
 
     def validate(self) -> bool:
         """Return True when at least one credential is configured."""
@@ -87,17 +141,30 @@ class ServerConfig:
 
 def _load_env_permission_check(env_path: str = ".env") -> None:
     """
-    CRED-3: Fail fast if the .env file is readable by group or other.
+    CRED-3: Fail fast if the .env file is readable by group or other, or not owned by process UID.
     Must be called *before* dotenv loads the file so secrets are never
     materialised when the file permissions are insecure.
     """
     if not os.path.exists(env_path):
         return
-    mode = os.stat(env_path).st_mode
+
+    # Check for symlink
+    lstat_mode = os.lstat(env_path).st_mode
+    if stat.S_ISLNK(lstat_mode):
+        raise PermissionError(f"SECURITY [CRED-3]: '{env_path}' must not be a symbolic link.")
+
+    st = os.stat(env_path)
+    mode = st.st_mode
     if mode & (stat.S_IRGRP | stat.S_IROTH | stat.S_IWGRP | stat.S_IWOTH):
         raise PermissionError(
             f"SECURITY [CRED-3]: '{env_path}' has insecure permissions "
             f"({oct(mode & 0o777)}). Restrict to owner-only: chmod 600 {env_path}"
+        )
+
+    # Check process UID ownership on POSIX
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise PermissionError(
+            f"SECURITY [CRED-3]: '{env_path}' is owned by UID {st.st_uid}, but current process is UID {os.getuid()}."
         )
 
 
@@ -126,7 +193,7 @@ def secure_startup(env_path: str = ".env") -> None:
         from dotenv import load_dotenv
         load_dotenv(env_path)
     except ImportError:
-        pass  # python-dotenv not installed; env vars already set by process environment
+        logger.warning("CRED-3: python-dotenv not installed; relying on process environment.")
 
 
 # ── Configuration loader ───────────────────────────────────────────────────────

@@ -178,8 +178,8 @@ class TestPrivilegeFiltering:
     """ACC-2 — only tools matching account privilege are registered."""
 
     def test_system_account_satisfies_all_tiers(self):
-        from sp_mcp_server.mcp_factory import _PRIVILEGE_SATISFIES
-        satisfies = _PRIVILEGE_SATISFIES["system"]
+        from sp_mcp_server.config import PRIVILEGE_SATISFIES
+        satisfies = PRIVILEGE_SATISFIES["system"]
         assert "system" in satisfies
         assert "policy" in satisfies
         assert "storage" in satisfies
@@ -187,28 +187,30 @@ class TestPrivilegeFiltering:
         assert "any" in satisfies
 
     def test_operator_account_does_not_satisfy_policy(self):
-        from sp_mcp_server.mcp_factory import _PRIVILEGE_SATISFIES
-        satisfies = _PRIVILEGE_SATISFIES["operator"]
+        from sp_mcp_server.config import PRIVILEGE_SATISFIES
+        satisfies = PRIVILEGE_SATISFIES["operator"]
         assert "policy" not in satisfies
         assert "system" not in satisfies
         assert "operator" in satisfies
         assert "any" in satisfies
 
     def test_any_account_only_satisfies_any(self):
-        from sp_mcp_server.mcp_factory import _PRIVILEGE_SATISFIES
-        assert _PRIVILEGE_SATISFIES["any"] == {"any"}
+        from sp_mcp_server.config import PRIVILEGE_SATISFIES
+        assert PRIVILEGE_SATISFIES["any"] == frozenset({"any"})
 
     def test_parse_sp_privilege_returns_system(self):
-        from sp_mcp_server.mcp_factory import _parse_sp_privilege
-        assert _parse_sp_privilege(SP_OUTPUT_PRIVILEGE_SYSTEM) == "system"
+        from sp_mcp_server.privileges import parse_sp_privileges
+        assert parse_sp_privileges(SP_OUTPUT_PRIVILEGE_SYSTEM) == frozenset(
+            {"any", "operator", "storage", "policy", "system"}
+        )
 
     def test_parse_sp_privilege_returns_operator(self):
-        from sp_mcp_server.mcp_factory import _parse_sp_privilege
-        assert _parse_sp_privilege(SP_OUTPUT_PRIVILEGE_OPERATOR) == "operator"
+        from sp_mcp_server.privileges import parse_sp_privileges
+        assert parse_sp_privileges(SP_OUTPUT_PRIVILEGE_OPERATOR) == frozenset({"any", "operator"})
 
     def test_parse_sp_privilege_returns_any_when_no_class(self):
-        from sp_mcp_server.mcp_factory import _parse_sp_privilege
-        assert _parse_sp_privilege(SP_OUTPUT_PRIVILEGE_NONE) == "any"
+        from sp_mcp_server.privileges import parse_sp_privileges
+        assert parse_sp_privileges(SP_OUTPUT_PRIVILEGE_NONE) == frozenset({"any"})
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -20,6 +20,7 @@ A collection of naturalistic, task-oriented prompts for the IBM Storage Protect 
 - **Keep scope constrained.** Ask for specific entities or time windows rather than unbounded global scans.
 - **Prefer exact object names.** When known, supply node names, pool names, or schedule names to minimise exploratory tool calls.
 - **Single-task focus.** Break complex automation workflows into distinct sequential steps.
+- **Dynamic Authentication awareness.** When operating under dynamic authentication mode, be prepared to authenticate with administrator credentials when prompted, and explicitly request logout (`logout_session`) when finished.
 - **Constrain log queries.** Specify narrow time windows (±60 minutes) and exact search strings instead of broad `QUERY ACTLOG` sweeps.
 - **Summary first.** Request high-level status summaries before asking for granular diagnostic drill-downs.
 

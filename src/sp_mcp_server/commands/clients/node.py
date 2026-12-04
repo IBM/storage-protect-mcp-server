@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, validate_sp_identifier, ReadOnlyQuery
 
 class RegisterNode(BaseCommand):
     @property
@@ -13,7 +13,6 @@ class RegisterNode(BaseCommand):
         return (
             "Registers a new **Node** (also commonly called a Client) in SP for data protection. A Node represents a source system (like a server, laptop, or VM) that contains data to be backed up.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Required): The unique name of the node to register (also referred to as `node_name` in some APIs).\n"
             "- password (Required): The password used for node authentication.\n"
             "- domain_name (Required): The **Policy Domain** (SLA) to which the node will be assigned.\n"
@@ -32,7 +31,15 @@ class RegisterNode(BaseCommand):
             "required": ["client_name", "password", "domain_name"]
         }
     def execute(self, arguments: Dict[str, Any]) -> str:
+        client_name = arguments.get("client_name", "")
+        domain_name = arguments.get("domain_name", "")
         password = arguments.get("password", "")
+
+        try:
+            validate_sp_identifier(client_name, "client_name")
+            validate_sp_identifier(domain_name, "domain_name", kind="domain")
+        except ValueError as e:
+            return f"Error registering node: {str(e)}"
 
         # POL-2: pre-validate password length against server's MINPWLENGTH policy
         pw_error = self._validate_password_policy(password)
@@ -40,8 +47,8 @@ class RegisterNode(BaseCommand):
             return f"Error registering node: {pw_error}"
 
         cmd = (
-            f"REGISTER NODE {arguments['client_name']} {password} "
-            f"DOMAIN={arguments['domain_name']}"
+            f"REGISTER NODE {client_name} {password} "
+            f"DOMAIN={domain_name}"
         )
         # RG-3: password is embedded in the command string — use silent execution
         return self._execute_silent_query(cmd)
@@ -58,7 +65,6 @@ class RenameClient(BaseCommand):
         return (
             "Renames an existing **Node** (Client). This updates the unique identifier used for all backup and restore operations for the source system.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- current_name (Required): The current name of the node.\n"
             "- new_name (Required): The new name for the node.\n"
             "**Output Parameters**:\n"
@@ -75,7 +81,14 @@ class RenameClient(BaseCommand):
             "required": ["current_name", "new_name"]
         }
     def execute(self, arguments: Dict[str, Any]) -> str:
-        return self._execute_simple_query(f"RENAME NODE {arguments['current_name']} {arguments['new_name']}")
+        current_name = arguments.get("current_name", "")
+        new_name = arguments.get("new_name", "")
+        try:
+            validate_sp_identifier(current_name, "current_name")
+            validate_sp_identifier(new_name, "new_name")
+        except ValueError as e:
+            return f"Error renaming node: {str(e)}"
+        return self._execute_simple_query(f"RENAME NODE {current_name} {new_name}")
 
 class SetClientLock(BaseCommand):
     @property
@@ -89,7 +102,6 @@ class SetClientLock(BaseCommand):
         return (
             "Locks or unlocks a **Node** to control access to the backup server. A locked node cannot perform backups or restores.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Required): The name of the node.\n"
             "- lock_status (Required): Set to 'lock' to disable access, or 'unlock' to enable access.\n"
             "**Output Parameters**:\n"
@@ -121,7 +133,6 @@ class UpdateNode(BaseCommand):
         return (
             "Updates properties of an existing **Node** (Client).\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- node_name (Required): Name of the node to update.\n"
             "- domain_name (Optional): Assign to a different **Policy Domain**.\n"
             "- password (Optional): Update the node password.\n"
@@ -172,7 +183,6 @@ class DeleteClient(BaseCommand):
         return (
             "Decommissions a **Node** and removes all its configuration from the server. This is a destructive operation.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Required): The name of the node to delete.\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the node was deleted."
@@ -217,7 +227,7 @@ class DeleteNode(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"REMOVE NODE {arguments['node_name']}")
 
-class QueryClient(BaseCommand):
+class QueryClient(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_client"
@@ -230,7 +240,6 @@ class QueryClient(BaseCommand):
         return (
             "Display information about registered clients (Nodes).\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Optional): Name of the node to query.\n"
             "- domain_name (Optional): Filter by Policy Domain. (historically `policy_group` in code)\n\n"
             "**Output Parameters**:\n"
@@ -247,8 +256,6 @@ class QueryClient(BaseCommand):
         return {
             "type": "object",
             "properties": {
-                "isp_server_name": {"type": "string", "description": "Target ISP Server name from registry (optional)."},
-
                 "client_name": {"type": "string", "description": "Name of the node to query."},
                 "domain_name": {"type": "string", "description": "Filter by Policy Domain. (historically `policy_group` in code)"}
             },
@@ -263,7 +270,7 @@ class QueryClient(BaseCommand):
             cmd += f" DOMAIN={arguments['domain_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryProxyClient(BaseCommand):
+class QueryProxyClient(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_proxy_client"
@@ -276,7 +283,6 @@ class QueryProxyClient(BaseCommand):
         return (
             "Query relationships where one node (agent) is authorized to act on behalf of another (target).\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- target_client (Optional): Target node name.\n"
             "- agent_client (Optional): Agent node name.\n\n"
             "**Output Parameters**:\n"
@@ -302,7 +308,7 @@ class QueryProxyClient(BaseCommand):
             cmd += f" AGENT={arguments['agent_client']}"
         return self._execute_simple_query(cmd)
 
-class QueryReplicationClient(BaseCommand):
+class QueryReplicationClient(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_replication_client"
@@ -347,7 +353,7 @@ class QueryReplicationClient(BaseCommand):
             cmd += f" {arguments['target_server_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryPVUEstimate(BaseCommand):
+class QueryPVUEstimate(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_pvu_estimate"
@@ -360,7 +366,6 @@ class QueryPVUEstimate(BaseCommand):
         return (
             "Display an estimate of the Processor Value Units (PVU) for license calculation.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- client_name (Optional): Node name.\n\n"
             "**Output Parameters**:\n"
             "- Node Name: The client.\n"

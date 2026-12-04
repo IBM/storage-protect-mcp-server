@@ -1,7 +1,7 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
-class QueryProtectionStatus(BaseCommand):
+class QueryProtectionStatus(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_protection_status"
@@ -30,7 +30,7 @@ class QueryProtectionStatus(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY PROTECTSTATUS")
 
-class QueryReplicationFailures(BaseCommand):
+class QueryReplicationFailures(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_replication_failures"
@@ -60,7 +60,7 @@ class QueryReplicationFailures(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY REPLFAILURES")
 
-class QueryReplicationStatus(BaseCommand):
+class QueryReplicationStatus(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_replication_status"
@@ -73,7 +73,6 @@ class QueryReplicationStatus(BaseCommand):
         return (
             "Query active node replication processes.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- node_name (Required): Node name to query replication status for.\n\n"
             "**Output Parameters**:\n"
             "- Node Name: Node being replicated.\n"
@@ -88,7 +87,6 @@ class QueryReplicationStatus(BaseCommand):
         return {
             "type": "object",
             "properties": {
-                "isp_server_name": {"type": "string", "description": "Target ISP Server name from registry (optional)."},
                 "node_name": {"type": "string", "description": "Node name (required)."}
             },
             "required": ["node_name"]
@@ -101,7 +99,7 @@ class QueryReplicationStatus(BaseCommand):
         cmd = f"QUERY REPLICATION {node_name}"
         return self._execute_simple_query(cmd)
 
-class QueryReplicationRule(BaseCommand):
+class QueryReplicationRule(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_replication_rule"
@@ -135,7 +133,7 @@ class QueryReplicationRule(BaseCommand):
             cmd += f" {arguments['rule_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryReplicationServer(BaseCommand):
+class QueryReplicationServer(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_replication_server"

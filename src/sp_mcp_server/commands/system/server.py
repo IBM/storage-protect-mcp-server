@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 # --- SERVER COMMANDS ---
 
@@ -125,7 +125,6 @@ class DefineEventServer(BaseCommand):
         return (
             "- Description: Define a server as the **Event Server** (target for logging events).\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- server_name (Required): The name of the server to receive events.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the event server was defined."
@@ -230,7 +229,6 @@ class DeleteServer(BaseCommand):
         return (
             "- Description: Deletes a **Server** definition. This removes the configuration for server-to-server communication.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- server_name (Required): The name of the server to delete.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the server was deleted."
@@ -259,7 +257,6 @@ class DeleteServerGroup(BaseCommand):
         return (
             "- Description: Deletes a **Server Group**. This removes the grouping but does not delete the member servers themselves.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- group_name (Required): The name of the server group to delete.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the group was deleted."
@@ -318,7 +315,6 @@ class DeleteEventServer(BaseCommand):
         return (
             "- Description: Deletes an **Event Server** definition.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- server_name (Required): The name of the event server to delete.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the event server was deleted."
@@ -335,7 +331,7 @@ class DeleteEventServer(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE EVENTSERVER {arguments['server_name']}")
 
-class QueryServerStatus(BaseCommand):
+class QueryServerStatus(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_server_status"
@@ -374,7 +370,7 @@ class QueryServerStatus(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY STATUS")
 
-class QueryServerOption(BaseCommand):
+class QueryServerOption(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_server_option"

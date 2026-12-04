@@ -161,6 +161,16 @@ Startup errors, credential failures, connection problems, SSH issues, and runtim
 | [`docs/reference/`](docs/reference/) | Product reference material |
 | [`docs/example/sample-prompts.md`](docs/example/sample-prompts.md) | Example administrator prompts and task patterns |
 
+## Running the Tests
+
+```bash
+pip install -r requirements-test.txt
+pytest                                                        # plain run; needs only pytest and pytest-asyncio
+pytest --alluredir=allure-results --clean-alluredir           # optional Allure results (requires the allure-pytest plugin)
+```
+
+`allure-results/` and `allure-report/` are git-ignored.
+
 ## Contributing
 
 Contributions are welcome through Pull Requests. To contribute:

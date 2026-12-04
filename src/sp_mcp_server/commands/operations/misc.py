@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 __all__ = [
     'DefineScratchPadEntry',
@@ -101,7 +101,7 @@ class DeleteScratchPadEntry(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE SCRATCHPADENTRY {arguments['object']}")
 
-class QueryActivityLog(BaseCommand):
+class QueryActivityLog(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_activity_log"
@@ -164,7 +164,7 @@ class QueryActivityLog(BaseCommand):
             cmd += f" ENDTIME={arguments['endtime']}"
         return self._execute_simple_query(cmd)
 
-class QueryPendingCommand(BaseCommand):
+class QueryPendingCommand(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_pending_command"
@@ -194,7 +194,7 @@ class QueryPendingCommand(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY PENDINGCMD")
 
-class QueryProfile(BaseCommand):
+class QueryProfile(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_profile"
@@ -235,7 +235,7 @@ class QueryProfile(BaseCommand):
         cmd += f" SERVER={arguments['server_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryUserRequest(BaseCommand):
+class QueryUserRequest(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_user_request"

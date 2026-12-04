@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefinePath(BaseCommand):
     @property
@@ -59,7 +59,6 @@ class UpdatePath(BaseCommand):
         return (
             "- Description: Update the data path between a source (like a server or data mover) and a destination (drive, library) to allow data transfer.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- source_name (Required): Name of the source (e.g., server name).\n"
             "- destination_name (Required): Name of the destination (e.g., drive name).\n"
             "- source_type (Required): Type of source (e.g., SERVER, DATAMOVER).\n"
@@ -126,7 +125,7 @@ class DeletePath(BaseCommand):
         if arguments.get("library"): cmd += f" LIBRARY={arguments['library']}"
         return self._execute_simple_query(cmd)
 
-class QueryDataPath(BaseCommand):
+class QueryDataPath(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_data_path"

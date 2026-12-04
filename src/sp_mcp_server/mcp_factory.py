@@ -10,29 +10,57 @@ import stat
 import tempfile
 from logging.handlers import RotatingFileHandler
 import inspect
+import jsonschema
 import contextvars
-from typing import Any, Sequence, List, Dict, Optional, Set
+from typing import Any, Sequence, List, Dict, Optional, Set, FrozenSet
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent, ImageContent, EmbeddedResource
+from mcp.server import ServerRequestContext
+from mcp.types import (
+    CallToolRequestParams,
+    CallToolResult,
+    ContentBlock,
+    ListToolsResult,
+    PaginatedRequestParams,
+    TextContent,
+    Tool,
+)
 
 # NR-1: Context variable holding the authenticated end-user identity / subject
 current_audit_user: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("current_audit_user", default=None)
 current_session_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("current_session_id", default=None)
 current_request_privilege: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("current_request_privilege", default=None)
-
-# Module-level session store — persists the active session ID across tool calls
-# within the same stdio process lifetime (ContextVars are per-async-task and do
-# not survive between separate MCP tool call invocations).
-_process_session_id: Optional[str] = None
-_process_audit_user: Optional[str] = None
+# C-2: authoritative (set-valued) privileges of the authenticated token; current_request_privilege is display-only
+current_request_privileges: contextvars.ContextVar[Optional[FrozenSet[str]]] = contextvars.ContextVar("current_request_privileges", default=None)
+# DAUTH-10: Context variable holding the active transport connection identifier
+current_connection_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("current_connection_id", default=None)
 
 import json
 from .session import global_session_manager
-from .config import load_config
+from .config import (
+    load_config,
+    PRIVILEGE_TIERS,
+    PRIVILEGE_SATISFIES,
+    privilege_satisfies,
+    privilege_set_satisfies,
+)
+from .privileges import discover_privileges, parse_session_security
 from .cli_wrapper import DsmAdmcWrapper, DsmServWrapper, ServermonWrapper
-from .commands.base import BaseCommand, BaseOfflineCommand, BaseServermonCommand, PRIVILEGE_TIERS
+from .commands.base import (
+    BaseCommand, BaseOfflineCommand, BaseServermonCommand,
+    SPValidationError, sanitize_sp_description,
+)
 from .cli_wrapper import current_execution_credentials
+
+
+def reset_execution_state() -> None:
+    """Reset task-local execution context variables to default state."""
+    current_session_id.set(None)
+    current_audit_user.set(None)
+    current_request_privilege.set(None)
+    current_request_privileges.set(None)
+    current_execution_credentials.set(None)
+    current_connection_id.set(None)
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 # Security notes:
@@ -269,8 +297,9 @@ def setup_logging():
 
     return logger
 
-# Initialize logging
-logger = setup_logging()
+# Module logger only; handlers are attached by setup_logging(), which every entry
+# point calls *after* secure_startup() (C-8).
+logger = logging.getLogger("ibm-sp-mcp-server")
 
 
 def _validate_session_security(admc_cli: DsmAdmcWrapper, config) -> None:
@@ -312,28 +341,28 @@ def _validate_session_security(admc_cli: DsmAdmcWrapper, config) -> None:
         )
         return
 
-    # Collect the unique admin IDs that are actually configured.
+    # Collect the unique admin IDs and their configured credential tiers.
     # With per-module credentials, there may be up to 5 distinct accounts.
     # With a legacy single credential, there is exactly 1.
-    from .config import PRIVILEGE_TIERS
-    seen_ids: set = set()
-    accounts_to_check = []
+    account_tiers: Dict[str, str] = {}
     for tier in PRIVILEGE_TIERS:
-        cred = config.credential_for(tier)
-        if cred and cred.admin_id not in seen_ids:
-            seen_ids.add(cred.admin_id)
-            accounts_to_check.append(cred.admin_id)
+        cred = config.credentials.get(tier)
+        if cred and cred.admin_id not in account_tiers:
+            account_tiers[cred.admin_id] = tier
+    if config.admin_id and config.admin_password and config.admin_id not in account_tiers:
+        account_tiers[config.admin_id] = "system"
 
-    if not accounts_to_check:
+    if not account_tiers:
         logger.warning(
             "NET-1: No service account credentials configured — "
             "cannot validate session security. Skipping check."
         )
         return
 
-    for admin_id in accounts_to_check:
+    for admin_id, tier in account_tiers.items():
         stdout, stderr, code = admc_cli.execute(
-            f"QUERY ADMIN {admin_id} FORMAT=DETAILED"
+            f"QUERY ADMIN {admin_id} FORMAT=DETAILED",
+            privilege=tier,
         )
 
         if code != 0:
@@ -344,54 +373,8 @@ def _validate_session_security(admc_cli: DsmAdmcWrapper, config) -> None:
             )
             sys.exit(1)
 
-        # Parse QUERY ADMIN FORMAT=DETAILED output.
-        # With -DATAONLY=YES -COMMAdelimited the SP server returns a flat CSV
-        # row.  ANS* diagnostic lines may also appear in stdout — filter those
-        # out before parsing so they don't interfere with field extraction.
-        data_lines = [
-            line for line in stdout.splitlines()
-            if line.strip() and not line.startswith("ANS")
-        ]
-
-        fields: Dict[str, str] = {}
-        for line in data_lines:
-            if ":" in line:
-                key, _, val = line.partition(":")
-                fields[key.strip()] = val.strip().rstrip(",")
-
-        # Fallback: comma-delimited flat row — scan the last data line.
-        # QUERY ADMIN FORMAT=DETAILED CSV column order (IBM SP 8.x):
-        #   0:name, 1:last_access, 2:days_since, 3:pwd_set, 4:days_pwd,
-        #   5:pwd_case(Yes/No), 6:invalid_count, 7:locked, 8:contact,
-        #   9:system_priv, 10:policy_priv, 11:storage_priv, 12:operator_priv,
-        #   13:client_priv, 14:client_owner_priv, 15:reg_date, 16:reg_admin,
-        #   17:managing_profile, 18:pwd_expiry, 19:email, 20:email_alerts,
-        #   21:auth_method, 22:pwd_field(Default/...), 23:session_security,
-        #   24:transport_method, 25:cmd_approver, 26:mfa_required
-        session_security = fields.get("Session Security", "")
-        transport_method = fields.get("Transport Method", "")
-        if not session_security or not transport_method:
-            # Use only the last non-empty data line (the CSV record itself)
-            csv_line = data_lines[-1] if data_lines else ""
-            tokens = [t.strip() for t in csv_line.split(",")]
-            if len(tokens) >= 25:
-                if not session_security:
-                    session_security = tokens[23]
-                if not transport_method:
-                    transport_method = tokens[24]
-            else:
-                # Value-based fallback: TLS prefix is unambiguous
-                if not transport_method:
-                    for tok in tokens:
-                        if tok.upper().startswith("TLS"):
-                            transport_method = tok
-                            break
-                # Session security: only Strict/Transitional are non-default values
-                if not session_security:
-                    for tok in tokens:
-                        if tok.lower() in ("strict", "transitional"):
-                            session_security = tok
-                            break
+        # C-3: label-first / value-based parsing — no positional CSV assumptions.
+        session_security, transport_method = parse_session_security(stdout)
 
         if session_security.lower() != "strict":
             logger.error(
@@ -421,49 +404,18 @@ def _validate_session_security(admc_cli: DsmAdmcWrapper, config) -> None:
         )
 
 
-# ── ACC-2: Privilege satisfaction table ──────────────────────────────────────
-# A 'system' account satisfies all privilege tiers.
-# A 'storage' account satisfies 'storage' and 'any', but not 'policy' or 'system'.
-_PRIVILEGE_SATISFIES: Dict[str, Set[str]] = {
-    "system":   {"system", "policy", "storage", "operator", "any"},
-    "policy":   {"policy", "any"},
-    "storage":  {"storage", "any"},
-    "operator": {"operator", "any"},
-    "any":      {"any"},
-}
-
-
-def _parse_sp_privilege(query_admin_stdout: str) -> str:
-    """
-    ACC-2: Parse the privilege class from QUERY ADMIN <name> FORMAT=DETAILED output.
-    Returns the broadest privilege tier the account holds.
-    """
-    upper = query_admin_stdout.upper()
-    if "SYSTEM PRIVILEGE: YES" in upper:
-        return "system"
-    if "POLICY PRIVILEGE: YES" in upper:
-        return "policy"
-    if "STORAGE PRIVILEGE: YES" in upper:
-        return "storage"
-    if "OPERATOR PRIVILEGE: YES" in upper:
-        return "operator"
-    return "any"
-
-
 # ── POL-4: privilege tiers that require audit trail correlation entries ────────
+def _tool_schema(cmd) -> Dict[str, Any]:
+    """Input schema advertised to clients: declarative SEC-INJECT constraints included."""
+    builder = getattr(cmd, "validated_schema", None)
+    return builder() if callable(builder) else cmd.args_schema
+
+
 _WRITE_PRIVILEGES: Set[str] = {"system", "policy", "storage", "operator"}
 
 
-def _privilege_satisfies(account_privilege: str, required_privilege: str) -> bool:
-    """Return whether an authenticated context may invoke a tool."""
-    return required_privilege in _PRIVILEGE_SATISFIES.get(account_privilege, {"any"})
-
-
 def _privilege_satisfies_for_session(session, required_privilege: str) -> bool:
-    return any(
-        _privilege_satisfies(privilege, required_privilege)
-        for privilege in session.privilege_classes
-    )
+    return privilege_set_satisfies(session.privilege_classes, required_privilege)
 
 
 def _check_session_target_server(session, config) -> Optional[str]:
@@ -517,7 +469,7 @@ def _check_lockout_policy(admc_cli: DsmAdmcWrapper) -> None:
     Default at installation is 0 (disabled), which allows unlimited brute-force attempts.
     Recommended remediation: SET INVALIDPWLIMIT 5
     """
-    stdout, _, code = admc_cli.execute("QUERY STATUS")
+    stdout, _, code = admc_cli.execute("QUERY STATUS", privilege="any")
     if code != 0:
         logger.warning(
             "POL-3: Could not query SP server status for lockout check."
@@ -557,6 +509,7 @@ def create_mcp_server(
     serv_cli: Optional[DsmServWrapper] = None,
     mon_cli: Optional[ServermonWrapper] = None,
     config: Optional[Any] = None,
+    transport: str = "stdio",
 ):
     """
     Creates an MCP Server instance populated with the provided tool command classes.
@@ -570,6 +523,8 @@ def create_mcp_server(
         serv_cli: Optional pre-configured DsmServWrapper instance (injected in tests).
         mon_cli: Optional pre-configured ServermonWrapper instance (injected in tests).
         config: Optional pre-loaded ServerConfig instance (injected in tests).
+        transport: "stdio" (default) or "http".  With "http", a tool call that carries no
+                   authenticated privilege context is denied (fail closed, OA-8).
     """
 
     # Load configuration
@@ -590,33 +545,62 @@ def create_mcp_server(
     # ── POL-3: warn if account lockout threshold is disabled ──────────────────
     _check_lockout_policy(admc_cli)
 
-    # ── ACC-2: determine account privilege tier and narrow tool registration ──
-    from .config import PRIVILEGE_TIERS as CONFIG_TIERS
-    # Use the broadest credential to discover privilege (system is the default tier
-    # used by DsmAdmcWrapper when no privilege is specified).
-    cred = config.credential_for("system")
-    account_id_for_query = cred.admin_id if cred else None
-    account_privilege = "any"  # safe default if we can't query
+    # ── ACC-2: determine account privilege and narrow tool registration ───────
+    auth_mode = os.environ.get("SP_MCP_AUTH_MODE", "service_account").lower()
+    account_privileges: FrozenSet[str] = frozenset({"any"})
 
-    if account_id_for_query:
-        stdout, _, code = admc_cli.execute(
-            f"QUERY ADMIN {account_id_for_query} FORMAT=DETAILED"
+    if auth_mode == "dynamic":
+        # In dynamic authentication mode, end users authenticate on-demand.
+        # Bypass startup service-account privilege filtering so all tools are registered.
+        satisfies: Set[str] = set(PRIVILEGE_TIERS)
+        account_privileges = frozenset(PRIVILEGE_TIERS)
+        logger.info(
+            "ACC-2: SP_MCP_AUTH_MODE=dynamic active. Bypassing service account filtering; "
+            "registering all tools: %s",
+            sorted(satisfies),
         )
-        if code == 0:
-            account_privilege = _parse_sp_privilege(stdout)
-        else:
-            logger.warning(
-                "ACC-2: Could not determine SP privilege for '%s'. "
-                "Defaulting to 'any' (read-only tools only).",
-                account_id_for_query,
-            )
+    else:
+        # C-4(c): query each distinct configured service account once using its own configured
+        # credential tier and union the privilege classes they hold (C-3). A tool is registered
+        # only if a configured account satisfies it AND a credential is configured for its tier.
+        account_queries: List[Tuple[str, str]] = []
+        queried: Set[str] = set()
+        for tier in PRIVILEGE_TIERS:
+            cred = config.credentials.get(tier)
+            if cred and cred.admin_id not in queried:
+                queried.add(cred.admin_id)
+                account_queries.append((cred.admin_id, tier))
+        if config.admin_id and config.admin_password and config.admin_id not in queried:
+            queried.add(config.admin_id)
+            account_queries.append((config.admin_id, "system"))
 
-    satisfies: Set[str] = _PRIVILEGE_SATISFIES.get(account_privilege, {"any"})
-    logger.info(
-        "ACC-2: Account '%s' has SP privilege '%s'. "
-        "Will register tools requiring: %s",
-        account_id_for_query, account_privilege, satisfies,
-    )
+        held: Set[str] = {"any"}
+        discovered = False
+        for account_id, tier in account_queries:
+            privs = discover_privileges(
+                lambda cmd, t=tier: admc_cli.execute(cmd, privilege=t),
+                account_id,
+            )
+            if privs is None:
+                logger.warning(
+                    "ACC-2: Could not determine SP privilege for '%s' using tier '%s'. "
+                    "Defaulting to 'any' (read-only tools only).",
+                    account_id,
+                    tier,
+                )
+                continue
+            discovered = True
+            held |= privs
+        account_privileges = frozenset(held)
+        satisfies = set()
+        for tier in account_privileges:
+            satisfies |= PRIVILEGE_SATISFIES.get(tier, PRIVILEGE_SATISFIES["any"])
+        logger.info(
+            "ACC-2: Service account(s) %s hold SP privilege(s) %s%s. Will register tools requiring: %s",
+            ", ".join(queried) or "(none)", sorted(account_privileges),
+            "" if discovered or not queried else " (discovery failed)",
+            sorted(satisfies),
+        )
     # ─────────────────────────────────────────────────────────────────────────
 
     commands = {}
@@ -638,15 +622,22 @@ def create_mcp_server(
             # ── ACC-2: privilege gate ─────────────────────────────────────────
             tool_priv = getattr(inst, "required_privilege", "any")
             if tool_priv not in satisfies:
-                logger.debug(
+                logger.info(
                     "ACC-2: Skipping tool '%s' — requires '%s', account satisfies: %s",
                     inst.name, tool_priv, satisfies,
                 )
                 continue
 
+            if auth_mode != "dynamic" and config.credential_for(tool_priv) is None:
+                logger.info(
+                    "ACC-2: Skipping tool '%s' — requires '%s', but no configured credential satisfies it.",
+                    inst.name, tool_priv,
+                )
+                continue
+
             # Legacy --mode filter (kept for backward compatibility)
             if allowed_modes and "full" not in allowed_modes:
-                tool_type = getattr(inst, "tool_type", "read-only")
+                tool_type = getattr(inst, "tool_type", "destructive")
                 if tool_type not in allowed_modes:
                     continue
 
@@ -656,141 +647,268 @@ def create_mcp_server(
             logger.error("Failed to instantiate command %s: %s", obj, e)
 
     logger.info(
-        "ACC-2: Registered %d tools for privilege tier '%s'.",
-        len(commands), account_privilege,
+        "ACC-2: Registered %d tools for privilege(s) %s.",
+        len(commands), sorted(account_privileges),
     )
 
-    # Create MCP Server
-    server = Server(server_name)
-
-    @server.list_tools()
-    async def handle_list_tools() -> list[Tool]:
-        return [
-            Tool(name=cmd.name, description=cmd.description, inputSchema=cmd.args_schema)
+    # Create MCP Server (mcp 2.x: handlers are passed to the constructor as on_* callables)
+    async def handle_list_tools(
+        ctx: ServerRequestContext, params: PaginatedRequestParams | None
+    ) -> ListToolsResult:
+        return ListToolsResult(tools=[
+            Tool(name=cmd.name, description=cmd.description, input_schema=_tool_schema(cmd))
             for cmd in commands.values()
-        ]
+        ])
 
-    @server.call_tool()
     async def handle_call_tool(
+        ctx: ServerRequestContext, params: CallToolRequestParams
+    ) -> CallToolResult:
+        # Contract kept from mcp 1.x: any exception becomes an isError result, never a
+        # protocol-level failure.
+        try:
+            content = await _call_tool(params.name, params.arguments)
+        except Exception as e:
+            return CallToolResult(content=[TextContent(type="text", text=str(e))], isError=True)
+        return CallToolResult(content=content)
+
+    async def _call_tool(
         name: str, arguments: dict | None
-    ) -> list[TextContent | ImageContent | EmbeddedResource]:
+    ) -> list[ContentBlock]:
         if name not in commands:
             raise ValueError(f"Unknown tool: {name}")
 
         cmd = commands[name]
         tool_privilege = getattr(cmd, "required_privilege", "any")
 
+        # mcp 2.x no longer validates arguments against the advertised input schema
+        # (mcp 1.x did, inside the call_tool decorator); keep that gate here so a
+        # schema-invalid call never reaches authentication, auditing or execute().
+        try:
+            jsonschema.validate(arguments or {}, _tool_schema(cmd))
+        except jsonschema.ValidationError as e:
+            raise ValueError(f"Input validation error: {e.message}") from e
+
         # ── Dynamic Auth Challenge Interceptor ──────────────────────────────
         auth_mode = os.environ.get("SP_MCP_AUTH_MODE", "service_account").lower()
+        session = None
         if auth_mode == "dynamic" and name != "authenticate_session":
-            # Prefer module-level store (survives across tool calls in stdio)
-            # then ContextVar (set within same async task), then explicit arg.
-            active_sid = (
-                _process_session_id
+            current_sub = current_audit_user.get()  # Injected by OIDC middleware
+            conn_id = current_connection_id.get()   # Injected by SSE transport handler
+
+            # 1. Resolve candidate session ID (Strict Order — DAUTH-10)
+            candidate_sid = (
+                (arguments and arguments.get("_session_id"))
                 or current_session_id.get()
-                or (arguments and arguments.get("_session_id"))
+                or global_session_manager.get_session_id_for_connection(conn_id)
+                or (
+                    global_session_manager.get_session_id_for_connection("stdio")
+                    if not conn_id
+                    else None
+                )
             )
-            session = global_session_manager.get_session(active_sid) if active_sid else None
-            if session is None:
+
+            challenge_payload = {
+                "is_error": True,
+                "error_type": "AUTHENTICATION_REQUIRED",
+                "message": "Authentication required. Please provide your IBM Storage Protect administrator credentials.",
+                "challenge": {
+                    "server": getattr(config, "server_address", "default"),
+                    "required_fields": ["username", "password"],
+                    "supported_schemes": ["basic_delegated", "oidc_bearer"],
+                    "auth_tool": "authenticate_session",
+                },
+            }
+
+            if not candidate_sid:
                 logger.info(
                     "Dynamic auth challenge triggered for tool='%s' (no active session)",
                     name,
                 )
-                challenge_payload = {
-                    "is_error": True,
-                    "error_type": "AUTHENTICATION_REQUIRED",
-                    "message": "Authentication required. Please provide your IBM Storage Protect administrator credentials.",
-                    "challenge": {
-                        "server": getattr(config, "server_address", "default"),
-                        "required_fields": ["username", "password"],
-                        "supported_schemes": ["basic_delegated", "oidc_bearer"],
-                        "auth_tool": "authenticate_session",
-                    },
-                }
                 return [TextContent(type="text", text=json.dumps(challenge_payload, indent=2))]
-            else:
-                # Update user identity and execution context from active session.
-                global _process_audit_user
-                current_audit_user.set(session.username)
-                _process_audit_user = session.username
-                if not _privilege_satisfies_for_session(session, tool_privilege):
-                    return [TextContent(type="text", text=json.dumps({
-                        "is_error": True,
-                        "error_type": "AUTHORIZATION_DENIED",
-                        "message": "Authenticated session does not have the privilege required by this tool.",
-                    }))]
-                # ── DAUTH-7: reject cross-server session reuse ────────────────
-                target_err = _check_session_target_server(session, config)
-                if target_err:
-                    return [TextContent(type="text", text=json.dumps({
-                        "is_error": True,
-                        "error_type": "AUTHORIZATION_DENIED",
-                        "message": target_err,
-                    }))]
-                current_execution_credentials.set((session.username, session.password))
 
-        # ── INT-2: enforce OIDC request privilege at call time ────────────────
-        request_privilege = current_request_privilege.get()
-        if request_privilege and not _privilege_satisfies(request_privilege, tool_privilege):
+            session = global_session_manager.get_session(candidate_sid)
+            if session is None:
+                logger.info(
+                    "Dynamic auth challenge triggered for tool='%s' (session not found or expired)",
+                    name,
+                )
+                return [TextContent(type="text", text=json.dumps(challenge_payload, indent=2))]
+
+            # 2. Strict Principal & Connection Verification (Anti-Hijacking / Anti-IDOR — DAUTH-10)
+            if session.oidc_subject and session.oidc_subject != current_sub:
+                logger.warning(
+                    "SECURITY: Cross-client session use attempt! OIDC subject '%s' "
+                    "attempted to use session belonging to '%s'.",
+                    current_sub, session.oidc_subject,
+                )
+                return [TextContent(type="text", text=json.dumps({
+                    "is_error": True,
+                    "error_type": "AUTHORIZATION_DENIED",
+                    "message": "Session does not belong to the authenticated user.",
+                }))]
+
+            if conn_id and session.connection_id and session.connection_id != conn_id:
+                logger.warning(
+                    "SECURITY: Cross-transport session use attempt! Network caller (conn='%s') "
+                    "attempted to use session bound to connection '%s'.",
+                    conn_id, session.connection_id,
+                )
+                return [TextContent(type="text", text=json.dumps({
+                    "is_error": True,
+                    "error_type": "AUTHORIZATION_DENIED",
+                    "message": "Cross-transport session access denied.",
+                }))]
+
+            # 3. Target Server Verification (DAUTH-7)
+            target_err = _check_session_target_server(session, config)
+            if target_err:
+                return [TextContent(type="text", text=json.dumps({
+                    "is_error": True,
+                    "error_type": "AUTHORIZATION_DENIED",
+                    "message": target_err,
+                }))]
+
+            # 4. Privilege Verification
+            if not _privilege_satisfies_for_session(session, tool_privilege):
+                return [TextContent(type="text", text=json.dumps({
+                    "is_error": True,
+                    "error_type": "AUTHORIZATION_DENIED",
+                    "message": "Authenticated session does not have the privilege required by this tool.",
+                }))]
+
+            # In single-tenant stdio mode where no OIDC subject was bound, set username for attribution
+            if not session.oidc_subject:
+                current_audit_user.set(session.username)
+
+            # Apply delegated execution credentials
+            current_execution_credentials.set((session.username, session.password))
+
+        # ── OA-8 & INT-2: Enforce live OIDC request privilege & token lifetime at call time ──
+        effective_privileges: Optional[FrozenSet[str]] = None
+        conn_id = current_connection_id.get()
+        session_ctx = None
+        if conn_id:
+            from .http_server import get_sse_session_context
+            session_ctx = get_sse_session_context(conn_id)
+            if session_ctx:
+                # 1. Token Lifetime & Expiration Gate (OA-8 / CWE-613)
+                if session_ctx.active_exp and time.time() > session_ctx.active_exp:
+                    logger.warning(
+                        "SECURITY (OA-8): Tool execution blocked! OIDC token for stream '%s' (owner='%s') expired at %f (now=%f).",
+                        conn_id, session_ctx.owner_sub, session_ctx.active_exp, time.time(),
+                    )
+                    return [TextContent(type="text", text=json.dumps({
+                        "is_error": True,
+                        "error_type": "AUTHENTICATION_REQUIRED",
+                        "message": "OIDC access token has expired. Please re-authenticate.",
+                    }))]
+                effective_privileges = session_ctx.privileges()
+
+        if effective_privileges is None:
+            ctx_set = current_request_privileges.get()
+            if ctx_set is not None:
+                effective_privileges = frozenset(ctx_set)
+            else:
+                single = current_request_privilege.get()
+                if single is not None:
+                    effective_privileges = frozenset({single})
+
+        # If running on network/HTTP transport and effective privilege cannot be determined, fail closed
+        if transport.lower() == "http" and effective_privileges is None:
+            return [TextContent(type="text", text=json.dumps({
+                "is_error": True,
+                "error_type": "AUTHORIZATION_DENIED",
+                "message": "Missing OIDC authorization claims for request.",
+            }))]
+
+        if effective_privileges is not None and not privilege_set_satisfies(effective_privileges, tool_privilege):
             return [TextContent(type="text", text=json.dumps({
                 "is_error": True,
                 "error_type": "AUTHORIZATION_DENIED",
                 "message": "OIDC token does not have the privilege required by this tool.",
             }))]
 
+        # ── SEC-INJECT: validate before any audit entry or subprocess exists ──
+        # A rejected call executed nothing, so it must not produce a POL-4 entry.
+        try:
+            if hasattr(cmd, "validate"):
+                cmd.validate(arguments or {})
+        except SPValidationError as e:
+            current_execution_credentials.set(None)
+            logger.warning("SEC-INJECT: tool='%s' rejected invalid argument '%s'", name, e.field)
+            return [TextContent(type="text", text=json.dumps({
+                "is_error": True,
+                "error_type": "VALIDATION_ERROR",
+                "field": e.field,
+                "message": f"Invalid value for argument '{e.field}'.",
+            }))]
+
         # ── POL-4: emit attribution scratchpad entry for write operations ─────
         correlation_id = None
-        if tool_privilege in _WRITE_PRIVILEGES:
-            correlation_id = uuid.uuid4().hex[:12]
-            # NR-1: Bind authenticated end-user / subject or fallback to local account
-            user_id = current_audit_user.get() or os.environ.get("SP_MCP_USER") or "local"
-            audit_msg = (
-                f"MCP_AUDIT user={user_id} "
-                f"tool={name} "
-                f"priv={tool_privilege} "
-                f"corr={correlation_id}"
-            )
-            logger.info("POL-4: Emitting audit correlation: %s", audit_msg)
-            strict_audit = os.environ.get("SP_MCP_STRICT_AUDIT", "0") == "1"
-            try:
-                _stdout, _stderr, _code = await asyncio.to_thread(
-                    admc_cli.execute,
-                    f'DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="{audit_msg}"',
-                )
-                if _code != 0:
-                    # RG-4 / NR-4: Explicit ERROR so SIEM/log aggregators can detect audit gaps.
-                    logger.error(
-                        "SECURITY [POL-4 / RG-4 / NR-4]: Audit write FAILED for tool='%s' "
-                        "corr=%s (SP returned code %d: %s). "
-                        "%s"
-                        "Verify SCRATCHPADENTRY write permission for the service account.",
-                        name, correlation_id, _code, (_stderr or "no detail").strip(),
-                        "Execution ABORTED due to SP_MCP_STRICT_AUDIT=1. " if strict_audit else "Write operation will proceed but this event has no ACTLOG record. ",
-                    )
-                    if strict_audit:
-                        raise RuntimeError(
-                            f"Strict audit failure: unable to record ACTLOG entry ({_stderr or 'code ' + str(_code)})"
-                        )
-            except Exception as audit_exc:
-                if strict_audit and not isinstance(audit_exc, RuntimeError):
-                    logger.error(
-                        "SECURITY [POL-4 / RG-4 / NR-4]: Audit write raised exception for "
-                        "tool='%s' corr=%s: %s. Execution ABORTED due to SP_MCP_STRICT_AUDIT=1.",
-                        name, correlation_id, audit_exc,
-                    )
-                    raise RuntimeError(f"Strict audit failure: {audit_exc}") from audit_exc
-                elif not strict_audit:
-                    # RG-4: Promoted from WARNING to ERROR for SIEM detectability.
-                    logger.error(
-                        "SECURITY [POL-4 / RG-4]: Audit write raised exception for "
-                        "tool='%s' corr=%s: %s. "
-                        "Write operation will proceed but this event has no ACTLOG record.",
-                        name, correlation_id, audit_exc,
+        try:
+            if tool_privilege in _WRITE_PRIVILEGES:
+                correlation_id = uuid.uuid4().hex[:12]
+                # NR-1 / POL-4: Compound attribution in dynamic mode; standard user_id in service_account mode
+                if session:
+                    oidc_user = session.oidc_subject or current_audit_user.get() or "local"
+                    raw_msg = (
+                        f"MCP_AUDIT oidc_user={oidc_user} "
+                        f"sp_admin={session.username} "
+                        f"tool={name} "
+                        f"priv={tool_privilege} "
+                        f"corr={correlation_id}"
                     )
                 else:
-                    raise
+                    user_id = (session_ctx.owner_sub if session_ctx else None) or current_audit_user.get() or os.environ.get("SP_MCP_USER") or "local"
+                    raw_msg = (
+                        f"MCP_AUDIT user={user_id} "
+                        f"tool={name} "
+                        f"priv={tool_privilege} "
+                        f"corr={correlation_id}"
+                    )
+                # Sanitize audit message for SP scratchpad: remove quotes and control
+                # characters (a newline could forge a log/ACTLOG line) and truncate.
+                sanitized_msg = sanitize_sp_description(raw_msg, 250)
+                logger.info("POL-4: Emitting audit correlation: %s", sanitized_msg)
+                strict_audit = os.environ.get("SP_MCP_STRICT_AUDIT", "0") == "1"
+                try:
+                    _stdout, _stderr, _code = await asyncio.to_thread(
+                        admc_cli.execute,
+                        f'DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="{sanitized_msg}"',
+                    )
+                    if _code != 0:
+                        # RG-4 / NR-4: Explicit ERROR so SIEM/log aggregators can detect audit gaps.
+                        logger.error(
+                            "SECURITY [POL-4 / RG-4 / NR-4]: Audit write FAILED for tool='%s' "
+                            "corr=%s (SP returned code %d: %s). "
+                            "%s"
+                            "Verify SCRATCHPADENTRY write permission for the service account.",
+                            name, correlation_id, _code, (_stderr or "no detail").strip(),
+                            "Execution ABORTED due to SP_MCP_STRICT_AUDIT=1. " if strict_audit else "Write operation will proceed but this event has no ACTLOG record. ",
+                        )
+                        if strict_audit:
+                            raise RuntimeError(
+                                f"Strict audit failure: unable to record ACTLOG entry ({_stderr or 'code ' + str(_code)})"
+                            )
+                except Exception as audit_exc:
+                    if strict_audit and not isinstance(audit_exc, RuntimeError):
+                        logger.error(
+                            "SECURITY [POL-4 / RG-4 / NR-4]: Audit write raised exception for "
+                            "tool='%s' corr=%s: %s. Execution ABORTED due to SP_MCP_STRICT_AUDIT=1.",
+                            name, correlation_id, audit_exc,
+                        )
+                        raise RuntimeError(f"Strict audit failure: {audit_exc}") from audit_exc
+                    elif not strict_audit:
+                        # RG-4: Promoted from WARNING to ERROR for SIEM detectability.
+                        logger.error(
+                            "SECURITY [POL-4 / RG-4]: Audit write raised exception for "
+                            "tool='%s' corr=%s: %s. "
+                            "Write operation will proceed but this event has no ACTLOG record.",
+                            name, correlation_id, audit_exc,
+                        )
+                    else:
+                        raise
 
-        try:
             result = await asyncio.to_thread(cmd.execute, arguments or {})
             if correlation_id:
                 logger.info(
@@ -798,19 +916,32 @@ def create_mcp_server(
                     name, correlation_id,
                 )
             return [TextContent(type="text", text=result)]
+        except SPValidationError as e:
+            logger.warning("SEC-INJECT: tool='%s' rejected invalid argument '%s'", name, e.field)
+            return [TextContent(type="text", text=json.dumps({
+                "is_error": True,
+                "error_type": "VALIDATION_ERROR",
+                "field": e.field,
+                "message": f"Invalid value for argument '{e.field}'.",
+            }))]
         except Exception as e:
             logger.error("Error executing tool %s: %s", name, e)
             return [TextContent(type="text", text=f"Error: {str(e)}")]
         finally:
             current_execution_credentials.set(None)
 
-    return server
+    return Server(server_name, on_list_tools=handle_list_tools, on_call_tool=handle_call_tool)
 
 async def run_server(server: Server):
     """Run the server using stdio transport."""
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            server.create_initialization_options()
-        )
+    from .session import start_periodic_session_cleanup
+    cleanup_task = asyncio.create_task(start_periodic_session_cleanup(300))
+    try:
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(
+                read_stream,
+                write_stream,
+                server.create_initialization_options()
+            )
+    finally:
+        cleanup_task.cancel()

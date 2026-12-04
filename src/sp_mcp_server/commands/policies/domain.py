@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefinePolicyDomain(BaseCommand):
     @property
@@ -129,7 +129,7 @@ class DeletePolicyDomain(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE DOMAIN {arguments['domain_name']}")
 
-class QueryPolicyGroup(BaseCommand):
+class QueryPolicyGroup(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_policy_group"
@@ -142,7 +142,6 @@ class QueryPolicyGroup(BaseCommand):
         return (
             "Queries **Policy Domains**. Defines distinct SLAs or business groups for nodes.\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- domain_name (Optional): Specific Policy Domain name to query. (historically `policy_group` in code)\n"
             "**Output Parameters**:\n"
             "- Policy Domain Name: The domain identifier.\n"
@@ -155,8 +154,6 @@ class QueryPolicyGroup(BaseCommand):
         return {
             "type": "object",
             "properties": {
-                "isp_server_name": {"type": "string", "description": "Target ISP Server name from registry (optional)."},
-
                 "domain_name": {"type": "string", "description": "Specific Policy Domain name to query."}
             }
         }
@@ -167,7 +164,7 @@ class QueryPolicyGroup(BaseCommand):
             cmd += f" {arguments['domain_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryLegalHold(BaseCommand):
+class QueryLegalHold(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_legal_hold"
@@ -201,7 +198,7 @@ class QueryLegalHold(BaseCommand):
              cmd += f" {arguments['hold_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryLegalHoldLog(BaseCommand):
+class QueryLegalHoldLog(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_legal_hold_log"

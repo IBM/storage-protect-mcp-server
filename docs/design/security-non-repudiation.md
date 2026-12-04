@@ -50,6 +50,7 @@ sequenceDiagram
     
     Factory->>LocalLog: INFO POL-4: Emitting MCP_AUDIT user=admin@corp.com tool=delete_node priv=policy corr=a3f8b2c19d44
     Factory->>SP: DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT user=admin@corp.com tool=delete_node priv=policy corr=a3f8b2c19d44"
+    Note over Factory,SP: Audit description is sanitized (quotes stripped, length <= 250)
     
     alt Audit Write Succeeded
         SP-->>Factory: ANR0000I SCRATCHPADENTRY defined (recorded in ACTLOG)
@@ -60,6 +61,7 @@ sequenceDiagram
     else Audit Write Failed & SP_MCP_STRICT_AUDIT=1 (Fail-Closed)
         SP-->>Factory: ANR9999E Scratchpad entry failed
         Factory->>LocalLog: ERROR SECURITY [NR-4]: Strict audit failure — operation blocked
+        Note over Factory: Credentials ContextVar cleared in finally block before aborting
         Factory-->>Client: Error: Strict audit failure: unable to record ACTLOG entry
     end
 ```

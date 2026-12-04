@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, validate_sp_identifier, sanitize_sp_description, ReadOnlyQuery
 
 class DefineScript(BaseCommand):
     @property
@@ -15,7 +15,8 @@ class DefineScript(BaseCommand):
             "- Description: Defines a new **Automation Script** based on a file's content.\n\n"
             "**Input Parameters**:\n"
             "- script_name (Required): Name of the script.\n"
-            "- file_path (Required): Local file containing script commands.\n\n"
+            "- description (Optional): Description of the script.\n"
+            "- line (Optional): Initial script command line.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the script was defined."
         )
@@ -33,11 +34,19 @@ class DefineScript(BaseCommand):
         }
         
     def execute(self, arguments: Dict[str, Any]) -> str:
-        cmd = f"DEFINE SCRIPT {arguments['script_name']}"
+        script_name = arguments.get("script_name", "")
+        try:
+            validate_sp_identifier(script_name, "script_name")
+        except ValueError as e:
+            return f"Error defining script: {str(e)}"
+
+        cmd = f"DEFINE SCRIPT {script_name}"
         if arguments.get("description"):
-            cmd += f" DESCRIPTION=\"{arguments['description']}\""
+            desc = sanitize_sp_description(arguments["description"])
+            cmd += f' DESCRIPTION="{desc}"'
         if arguments.get("line"):
-            cmd += f" \"{arguments['line']}\""
+            line = arguments["line"].replace('"', '')
+            cmd += f' "{line}"'
         return self._execute_simple_query(cmd)
 
 class UpdateScript(BaseCommand):
@@ -52,9 +61,9 @@ class UpdateScript(BaseCommand):
         return (
             "- Description: Updates an existing **Automation Script**.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- script_name (Required): Name of the script.\n"
-            "- file_path (Optional): File with updated commands.\n\n"
+            "- description (Optional): New description of the script.\n"
+            "- line (Optional): Command line to update/append.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the script was updated."
         )
@@ -70,7 +79,9 @@ class UpdateScript(BaseCommand):
             "required": ["script_name"]
         }
     def execute(self, arguments: Dict[str, Any]) -> str:
-        cmd = f"UPDATE SCRIPT {arguments['script_name']}"
+        script_name = arguments["script_name"]
+        validate_sp_identifier(script_name, "script_name", kind="script")
+        cmd = f"UPDATE SCRIPT {script_name}"
         if arguments.get("line"): cmd += f" \"{arguments['line']}\""
         if arguments.get("description"): cmd += f" DESCRIPTION=\"{arguments['description']}\""
         return self._execute_simple_query(cmd)
@@ -87,7 +98,6 @@ class DeleteScript(BaseCommand):
         return (
             "- Description: Deletes an **Automation Script**.\n\n"
             "**Input Parameters**:\n"
-            "- isp_server_name (Optional): Target ISP Server name from registry.\n"
             "- script_name (Required): Name of the script.\n\n"
             "**Output Parameters**:\n"
             "- Result: Success message indicating the script was deleted."
@@ -104,7 +114,7 @@ class DeleteScript(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE SCRIPT {arguments['script_name']}")
 
-class QueryAutomationScript(BaseCommand):
+class QueryAutomationScript(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_automation_script"

@@ -274,10 +274,11 @@ COMMMETHOD          TCPIP
 SSL                 Yes
 SSLREQUIRED         Yes
 
-* ── Password storage ──────────────────────────
+* ── Password storage (optional) ───────────────
 * PASSWORDACCESS GENERATE stores the password in an encrypted stash.
-* Run dsmadmc once interactively to populate the stash, then the
-* MCP server no longer needs -PA= on the command line.
+* Run dsmadmc once interactively to populate the stash. The MCP server's default
+* delivery is a per-call -CREDENTIALSFILE (CRED-2); the stash is an alternative
+* for service accounts and never needs -PA= on the command line.
 PASSWORDACCESS      GENERATE
 ```
 
@@ -292,8 +293,9 @@ chmod 600 /opt/sp-mcp-server/config/dsm.sys
 # 2. Point dsmadmc to this config file
 export DSM_CONFIG=/opt/sp-mcp-server/config/dsm.sys
 
-# 3. Populate the encrypted password stash (interactive — one-time per account)
-dsmadmc -id=mcp-svc-system -pa=<password> -se=SP_SERVER_1 "QUERY STATUS"
+# 3. Optional: populate the encrypted password stash (interactive — one-time per account).
+#    Type the password at the prompt; never pass it with -pa= (visible to other local users).
+dsmadmc -id=mcp-svc-system -se=SP_SERVER_1
 # After this run, dsmadmc reads the password from the stash automatically.
 
 # 4. Verify TLS is in use
@@ -303,7 +305,7 @@ dsmadmc -id=mcp-svc-system "QUERY ADMIN mcp-svc-system FORMAT=DETAILED" | grep -
 
 ### `DsmAdmcWrapper` integration
 
-Once `PASSWORDACCESS GENERATE` is configured, remove `-PA=` from the argument list in [`cli_wrapper.py`](../../src/sp_mcp_server/cli_wrapper.py). See **impl-security-identity-credentials.md § CRED-2** for the matching code change.
+`-PA=` is removed from [`cli_wrapper.py`](../../src/sp_mcp_server/cli_wrapper.py) in every mode. With the stash enabled the wrapper passes `-ID=` only; otherwise it passes `-CREDENTIALSFILE=`. See **impl-security-identity-credentials.md § CRED-2** for the code change.
 
 ### `dsm.sys` for multiple SP servers
 
@@ -340,7 +342,7 @@ SP_ADMIN_ID=mcp-svc-transitional-test python3 -m sp_mcp_server.main
 SP_ADMIN_ID=mcp-svc-readonly python3 -m sp_mcp_server.main --mode read-only
 # Expected: "NET-1: Session security OK — ..."
 
-# 3. NET-2: Remote connection without -PA= password flag
+# 3. NET-2: Remote connection with no password on any command line (credentials file or stash)
 ssh -i ~/.ssh/id_ed25519_sp_mcp mcp-runner@your-sp-server \
   "cd /opt/sp-mcp-server && source .venv/bin/activate && \
    python3 -m sp_mcp_server.main --mode read-only &"
@@ -413,5 +415,39 @@ SP_MCP_ENV=test SP_MCP_SKIP_SECURITY_CHECKS=1 python3 -m sp_mcp_server.main
 
 ### Automated test coverage
 
-[`tests/test_security_controls.py::TestProductionGuard`](../../tests/test_security_controls.py)
+[`tests/test_sec_startup.py::TestProductionGuard`](../../tests/test_sec_startup.py)
+
+---
+
+## NET-4 — Plaintext HTTP Loopback Isolation
+
+### What to change
+
+**File**: [`src/sp_mcp_server/main.py`](../../src/sp_mcp_server/main.py)
+
+When `--transport http` is used with `SP_MCP_ALLOW_HTTP_PLAINTEXT=1`, prevent binding to wildcard `0.0.0.0` or external network interfaces:
+
+```python
+# src/sp_mcp_server/main.py
+
+bind_host = os.environ.get("SP_MCP_HOST", "127.0.0.1" if not (tls_key and tls_cert) else "0.0.0.0")
+
+if not (tls_key and tls_cert):
+    if bind_host not in ("127.0.0.1", "::1", "localhost"):
+        logger.error(
+            "SECURITY [NET-4]: Plaintext HTTP is strictly restricted to loopback (127.0.0.1). "
+            "Refusing to bind to '%s'. Configure TLS certificates or bind to localhost.",
+            bind_host,
+        )
+        sys.exit(1)
+
+uvicorn_config = uvicorn.Config(
+    app,
+    host=bind_host,
+    port=args.port,
+    ssl_keyfile=tls_key,
+    ssl_certfile=tls_cert,
+    log_level="info",
+)
+```
 

@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineAlertTrigger(BaseCommand):
     @property
@@ -140,7 +140,7 @@ class DeleteAlertTrigger(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE ALERTTRIGGER {arguments['message_number']}")
 
-class QueryAlertTrigger(BaseCommand):
+class QueryAlertTrigger(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_alert_trigger"
@@ -169,7 +169,7 @@ class QueryAlertTrigger(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query("QUERY ALERTTRIGGER")
 
-class QueryAlertStatus(BaseCommand):
+class QueryAlertStatus(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_alert_status"

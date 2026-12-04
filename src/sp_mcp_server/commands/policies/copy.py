@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineCopyGroup(BaseCommand):
     @property
@@ -132,7 +132,7 @@ class DeleteCopyGroup(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE COPYGROUP {arguments['domain_name']} {arguments['policy_set_name']} {arguments['class_name']} TYPE={arguments.get('type', 'BACKUP')}")
 
-class QueryRetentionRuleConfig(BaseCommand):
+class QueryRetentionRuleConfig(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_retention_rule_config"
@@ -178,7 +178,7 @@ class QueryRetentionRuleConfig(BaseCommand):
             cmd += f" {arguments['policy_name']}"
         return self._execute_simple_query(cmd)
 
-class QuerySubRule(BaseCommand):
+class QuerySubRule(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_subrule"
@@ -218,7 +218,7 @@ class QuerySubRule(BaseCommand):
             cmd += f" Format={arguments['format']}"
         return self._execute_simple_query(cmd)
 
-class QueryRetentionRule(BaseCommand):
+class QueryRetentionRule(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_retention_rule"
@@ -253,7 +253,7 @@ class QueryRetentionRule(BaseCommand):
              cmd += f" {arguments['rule_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryRetentionSet(BaseCommand):
+class QueryRetentionSet(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_retention_set"
@@ -289,7 +289,7 @@ class QueryRetentionSet(BaseCommand):
              cmd += f" {arguments['retset_id']}"
         return self._execute_simple_query(cmd)
 
-class QueryRetentionSetContents(BaseCommand):
+class QueryRetentionSetContents(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_retention_set_contents"

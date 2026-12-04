@@ -1,5 +1,5 @@
 from typing import Any, Dict
-from ..base import BaseCommand
+from ..base import BaseCommand, ReadOnlyQuery
 
 class DefineDrive(BaseCommand):
     @property
@@ -109,7 +109,7 @@ class DeleteDrive(BaseCommand):
     def execute(self, arguments: Dict[str, Any]) -> str:
         return self._execute_simple_query(f"DELETE DRIVE {arguments['library_name']} {arguments['drive_name']}")
 
-class QueryTapeDrive(BaseCommand):
+class QueryTapeDrive(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_tape_drive"
@@ -149,7 +149,7 @@ class QueryTapeDrive(BaseCommand):
             cmd += f" {arguments['drive_name']}"
         return self._execute_simple_query(cmd)
 
-class QueryTapeAlerts(BaseCommand):
+class QueryTapeAlerts(ReadOnlyQuery, BaseCommand):
     @property
     def name(self) -> str:
         return "query_tape_alerts"

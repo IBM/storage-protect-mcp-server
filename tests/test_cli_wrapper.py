@@ -40,8 +40,11 @@ def test_dsmadmc_execute_success(monkeypatch):
     assert "-NOConfirm" in captured["args"]
     assert "-DATAONLY=YES" in captured["args"]
     assert "-COMMAdelimited" in captured["args"]
-    assert f"-ID={ADMIN_ID}" in captured["args"]
-    assert f"-PA={ADMIN_PASSWORD}" in captured["args"]
+    # CRED-2: neither the ID nor the password is on the command line
+    assert any(a.startswith("-CREDENTIALSFILE=") for a in captured["args"])
+    assert not any(a.startswith(("-ID=", "-PA=", "-PASSWORD")) for a in captured["args"])
+    assert ADMIN_ID not in " ".join(captured["args"])
+    assert ADMIN_PASSWORD not in " ".join(captured["args"])
     assert "QUERY" in captured["args"]
     assert "STATUS" in captured["args"]
 
@@ -145,7 +148,8 @@ def test_dsmadmc_execute_silent_passes_server_stanza(monkeypatch):
     wrapper.execute_silent(CMD_QUERY_STATUS)
 
     assert "-SE=SERVER1" in captured["args"]
-    assert f"-PA={ADMIN_PASSWORD}" in captured["args"]
+    assert any(a.startswith("-CREDENTIALSFILE=") for a in captured["args"])
+    assert ADMIN_PASSWORD not in " ".join(captured["args"])
 
 
 def test_dsmadmc_execute_does_not_log_command_or_password(monkeypatch, caplog):

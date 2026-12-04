@@ -6,25 +6,21 @@ expiration for interactive chat clients (Claude Desktop, Web UIs) connecting
 to IBM Storage Protect.
 
 Cleanup guarantee (AUD-08):
-  Expired leases are removed opportunistically — during ``create_session()``
-  and explicit ``cleanup_expired()`` calls.  In deployments where new sessions
-  are never created (e.g. a long-running server whose users only log out),
-  expired leases accumulate until the next ``create_session()`` or an operator
-  calls ``global_session_manager.cleanup_expired()`` directly.  Operators of
-  long-lived processes should schedule periodic cleanup or use
-  ``SP_MCP_SESSION_MAX_TTL`` (default 3600 s) to bound the absolute lease
-  lifetime.
+  Expired leases are removed both through an asynchronous background eviction
+  task (start_periodic_session_cleanup) and opportunistically during
+  ``create_session()`` and explicit ``cleanup_expired()`` calls.
 
 Credential lifecycle (AUD-08):
-  ``SessionLease.password`` is zeroed (set to ``None``) as soon as the lease
+  ``SessionLease.password`` is de-referenced (set to ``None``) as soon as the lease
   is removed from the store — whether via explicit revocation, expiry on
-  ``get_session()``, or bulk cleanup.  This limits the window during which the
-  plaintext credential survives in the Python object graph after the lease is
-  logically terminated.
+  ``get_session()``, or bulk cleanup. While CPython's string immutability prevents
+  guaranteed in-place memory buffer overwrite at the C layer, this eliminates
+  all object graph references and permits prompt garbage collection.
 """
 
 from __future__ import annotations
 import os
+import time
 import uuid
 import logging
 from dataclasses import dataclass, field
@@ -34,8 +30,27 @@ from threading import RLock
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SESSION_TTL_SECONDS = int(os.environ.get("SP_MCP_SESSION_TTL", "900"))  # 15 minutes
-MAX_SESSION_TTL_SECONDS = int(os.environ.get("SP_MCP_SESSION_MAX_TTL", "3600"))  # 60 minutes
+
+def _parse_int_env(var_name: str, default: int) -> int:
+    """Parse an integer environment variable safely, falling back to default."""
+    raw = os.environ.get(var_name)
+    if raw is None:
+        return default
+    try:
+        val = int(raw.strip())
+        return val if val > 0 else default
+    except (ValueError, TypeError):
+        logger.warning(
+            "Invalid integer value %r for %s; using default %d",
+            raw,
+            var_name,
+            default,
+        )
+        return default
+
+
+DEFAULT_SESSION_TTL_SECONDS = _parse_int_env("SP_MCP_SESSION_TTL", 900)  # 15 minutes
+MAX_SESSION_TTL_SECONDS = _parse_int_env("SP_MCP_SESSION_MAX_TTL", 3600)  # 60 minutes
 
 
 @dataclass
@@ -45,17 +60,22 @@ class SessionLease:
     session_id: str
     username: str
     privilege_classes: Set[str]
+    oidc_subject: Optional[str] = None
+    connection_id: Optional[str] = None
+    transport_mode: str = "stdio"
     password: Optional[str] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     last_accessed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at_mono: float = field(default_factory=time.monotonic)
+    last_accessed_at_mono: float = field(default_factory=time.monotonic)
     ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS
     target_server: Optional[str] = None
 
     def is_expired(self) -> bool:
         """Check if the session has exceeded its sliding inactivity TTL or max TTL."""
-        now = datetime.now(timezone.utc)
-        inactive_seconds = (now - self.last_accessed_at).total_seconds()
-        total_seconds = (now - self.created_at).total_seconds()
+        now_mono = time.monotonic()
+        inactive_seconds = now_mono - self.last_accessed_at_mono
+        total_seconds = now_mono - self.created_at_mono
         
         # Inactive timeout or absolute max session limit reached
         if inactive_seconds > self.ttl_seconds or total_seconds > MAX_SESSION_TTL_SECONDS:
@@ -65,6 +85,7 @@ class SessionLease:
     def touch(self) -> None:
         """Update last accessed timestamp to extend sliding window lease."""
         self.last_accessed_at = datetime.now(timezone.utc)
+        self.last_accessed_at_mono = time.monotonic()
 
 
 class SessionManager:
@@ -82,6 +103,9 @@ class SessionManager:
         target_server: Optional[str] = None,
         ttl_seconds: Optional[int] = None,
         password: Optional[str] = None,
+        oidc_subject: Optional[str] = None,
+        connection_id: Optional[str] = None,
+        transport_mode: str = "stdio",
     ) -> SessionLease:
         """Create and store a new ephemeral session lease."""
         with self._lock:
@@ -91,18 +115,41 @@ class SessionManager:
                 session_id=session_id,
                 username=username,
                 privilege_classes=privileges or {"any"},
+                oidc_subject=oidc_subject,
+                connection_id=connection_id,
+                transport_mode=transport_mode,
                 password=password,
                 ttl_seconds=min(max(ttl_seconds or self._default_ttl, 1), MAX_SESSION_TTL_SECONDS),
                 target_server=target_server,
             )
             self._sessions[session_id] = lease
         logger.info(
-            "Created ephemeral session lease for user='%s' (session_id=%s..., TTL=%ds)",
+            "Created ephemeral session lease for user='%s' (session_id=%s..., TTL=%ds, mode=%s)",
             username,
             session_id[:8],
             lease.ttl_seconds,
+            transport_mode,
         )
         return lease
+
+    def get_session_id_for_connection(self, connection_id: Optional[str]) -> Optional[str]:
+        """Look up the active session ID associated with a transport connection ID."""
+        if not connection_id:
+            return None
+        with self._lock:
+            for sid, lease in reversed(list(self._sessions.items())):
+                if lease.connection_id == connection_id:
+                    if lease.is_expired():
+                        logger.info(
+                            "Session lease %s... for connection='%s' expired. Removing.",
+                            sid[:8],
+                            connection_id,
+                        )
+                        lease.password = None  # AUD-08: zero credential before discard
+                        self._sessions.pop(sid, None)
+                        continue
+                    return sid
+        return None
 
     def get_session(self, session_id: str) -> Optional[SessionLease]:
         """Retrieve and refresh a session lease if valid and unexpired."""
@@ -171,3 +218,17 @@ class SessionManager:
 
 # Global default session manager instance
 global_session_manager = SessionManager()
+
+
+async def start_periodic_session_cleanup(interval_seconds: int = 300) -> None:
+    """Background task to periodically purge expired session leases from memory."""
+    import asyncio
+    try:
+        while True:
+            await asyncio.sleep(interval_seconds)
+            cleaned = global_session_manager.cleanup_expired()
+            if cleaned:
+                logger.info("Periodic background cleanup removed %d expired session(s).", cleaned)
+    except asyncio.CancelledError:
+        logger.debug("Periodic session cleanup task cancelled.")
+        raise
