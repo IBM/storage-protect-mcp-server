@@ -98,7 +98,7 @@ This gap analysis tracks the end-to-end security posture of the IBM Storage Prot
 - **Status**: 0 Open Gaps.
 - **Implemented Controls**:
   - `current_audit_user` ContextVar captures authenticated OIDC subject (`sub`) or `SP_MCP_USER` in [`mcp_factory.py`](../../src/sp_mcp_server/mcp_factory.py) and [`http_server.py`](../../src/sp_mcp_server/http_server.py) (**NR-1**).
-  - Activity Log scratchpad entry embeds full identity: `DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT user=<id> tool=<name> priv=<priv> corr=<uuid>"` (**NR-1**).
+  - Activity Log scratchpad entry embeds full identity: `DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT user=<id> tool=<name> priv=<priv> corr=<uuid>"` (**NR-1**).
   - Strict audit fail-closed mode (`SP_MCP_STRICT_AUDIT=1`) aborts administrative write operations if ACTLOG audit recording fails (**NR-4**).
   - Standardized ISO 8601 UTC timestamp format (`%Y-%m-%dT%H:%M:%SZ`) configured across all logging handlers via `time.gmtime` (**NR-5**).
   - Storage Protect host hardening runbooks define tamper-resistant log attributes (`chattr +a`), restricted directories (`0700`), and 90-day retention (`SET SCRATCHPADRETENTION 90`, `SET ACTLOGRETENTION 90`) (**NR-2**, **NR-3**).

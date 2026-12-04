@@ -162,13 +162,55 @@ class TestDynamicAuthentication:
         assert payload.get("error_type") == "AUTHENTICATION_REQUIRED"
         assert payload["challenge"]["auth_tool"] == "authenticate_session"
 
+    def test_session_without_password_is_challenged_not_executed(self, monkeypatch):
+        """A lease whose credential was cleared must never run a tool (no service-account fallback)."""
+        from sp_mcp_server.mcp_factory import create_mcp_server, current_session_id
+        from sp_mcp_server.commands.system.admin import DeleteAdmin
+        from sp_mcp_server.session import global_session_manager
+
+        monkeypatch.setenv("SP_MCP_AUTH_MODE", "dynamic")
+        lease = global_session_manager.create_session(DELEGATED_USER_2, {"system"})  # no password
+        current_session_id.set(lease.session_id)
+        cfg = _cfg()
+        admc = _admc(cfg)
+        server = create_mcp_server(
+            server_name="test-server", tool_classes=[DeleteAdmin], admc_cli=admc, config=cfg
+        )
+        handler = call_tool_handler(server)
+        admc.execute.reset_mock()  # ignore the startup queries
+        with patch.object(DeleteAdmin, "execute", return_value="Admin deleted") as ex:
+            req = CallToolRequest(
+                method="tools/call",
+                params=CallToolRequestParams(
+                    name="delete_admin", arguments={"admin_name": ADMIN_NAME_TARGET}
+                ),
+            )
+            res = run_tool(handler, req)
+        payload = json.loads(first_text(res))
+        assert payload["error_type"] == "AUTHENTICATION_REQUIRED"
+        ex.assert_not_called()
+        admc.execute.assert_not_called()
+        global_session_manager.revoke_session(lease.session_id)
+
+    def test_incomplete_delegated_credentials_do_not_fall_back_to_service_account(self):
+        from sp_mcp_server.cli_wrapper import DsmAdmcWrapper, current_execution_credentials
+
+        wrapper = DsmAdmcWrapper(_cfg())
+        tok = current_execution_credentials.set(("ALICE", None))
+        try:
+            for method in (wrapper.execute, wrapper.execute_silent):
+                out, err, code = method("QUERY STATUS")
+                assert code == 1 and "no longer available" in err
+        finally:
+            current_execution_credentials.reset(tok)
+
     def test_dynamic_auth_executes_when_session_authenticated(self, monkeypatch):
         from sp_mcp_server.mcp_factory import create_mcp_server, current_session_id, current_audit_user
         from sp_mcp_server.commands.system.admin import DeleteAdmin
         from sp_mcp_server.session import global_session_manager
 
         monkeypatch.setenv("SP_MCP_AUTH_MODE", "dynamic")
-        lease = global_session_manager.create_session(DELEGATED_USER_2, {"system"})
+        lease = global_session_manager.create_session(DELEGATED_USER_2, {"system"}, password="pw-delegated")
         current_session_id.set(lease.session_id)
 
         cfg = _cfg()
@@ -703,6 +745,7 @@ class TestMultiClientDynamicAuthIsolation:
         lease = global_session_manager.create_session(
             username="alice_sp_admin",
             privileges={"system"},
+            password="pw-alice",
             oidc_subject="alice_oidc_sub",
             connection_id="conn_sse_101",
             transport_mode="http",

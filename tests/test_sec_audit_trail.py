@@ -91,6 +91,10 @@ class TestAuditTrail:
         assert "tool=delete_admin" in audit_call
         assert "priv=system" in audit_call
         assert "corr=" in audit_call
+        # Documented syntax: DEFINE SCRATCHPADENTRY major minor subject LINE=n DATA="text"
+        assert audit_call.startswith("DEFINE SCRATCHPADENTRY MCP_AUDIT delete_admin ")
+        assert ' LINE=1 DATA="MCP_AUDIT ' in audit_call
+        assert "DESCRIPTION=" not in audit_call
 
     def test_audit_write_failure_logs_error(self, caplog):
         """RG-4: When DEFINE SCRATCHPADENTRY returns non-zero in advisory mode,

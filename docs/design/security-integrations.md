@@ -89,7 +89,7 @@ When the HTTP transport is deployed alongside Dynamic Authentication (`SP_MCP_AU
    * Any attempt by an authenticated OIDC user to pass or resolve another user's session ID returns `AUTHORIZATION_DENIED`, completely neutralizing cross-client session hijacking in multi-tenant environments (`DAUTH-10`).
 4. **Dual-Identity Compound Audit Trail (`POL-4` / `NR-1`)**:
    * All mutating operations emit a compound audit record containing both the OIDC caller and the delegated Storage Protect administrator ID:
-     `DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT oidc_user=<mcp_subject> sp_admin=<session.username> tool=<tool> ..."`
+     `DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT oidc_user=<mcp_subject> sp_admin=<session.username> tool=<tool> ..."`
 5. **SSE Route Mounting**:
    * `SseServerTransport("messages")` mounted under Starlette's `/mcp` mount correctly advertises `/mcp/messages` to MCP clients, preventing double-prefix 404 errors (`/mcp/mcp/messages`).
 6. **SSE Stream Ownership Validation on POST Messages (`DAUTH-11`)**:

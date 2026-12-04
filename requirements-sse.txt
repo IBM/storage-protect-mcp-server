@@ -2,8 +2,6 @@
 # Usage: pip install -r requirements.txt -r requirements-sse.txt
 -r requirements.txt
 
-mcp[sse]>=2.3.0,<2.4.0
 starlette>=1.0.0
 uvicorn>=0.23.0
-httpx>=0.24.0
 PyJWT[crypto]>=2.8.0

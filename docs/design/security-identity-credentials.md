@@ -149,6 +149,8 @@ dsmadmc -credentialsfile=<file> -NOConfirm -DATAONLY=YES -COMMAdelimited macro <
 
 The macro file follows the same rules as the credentials file (private directory, `O_EXCL`, `0600`, removed in `finally`). With `-DATAONLY=YES` the macro run does **not** echo the command lines (`ANS8000I`) or the return-code summary (`ANS8001I` / `ANS8002I`) to stdout, so a secret inside the macro text is not reflected in the output; server `ANR…` messages are still printed and a failing command's return code becomes the `dsmadmc` exit status (O-4e). The wrapper therefore reads success or failure from the exit status and never parses stdout to decide it. `MACRO` is a command that runs inside the batch session (IBM: "you can only issue a macro from the administrative client in batch or interactive mode"). It is **not** a start-up option: the previous `-MACRO=<path>` form is not documented and is removed along with `SP_MCP_DELIVERY_MODE`.
 
+**Quoted values with blanks.** The wrapper tokenises with `shlex`, which removes quotation marks, and IBM documents that double quotes are unreliable for batch-mode arguments. A command with any argument containing blanks (for example `DESCRIPTION="a b"`) therefore also runs through the macro file, where double quotes are valid. `SELECT` is excluded because its quoted argument is only a grouping device. The same macro-unsafe value rule applies.
+
 Macro files interpret `%1`-style substitution variables, `/* … */` comments and a trailing `-` as line continuation. A secret that contains any of these would be altered silently, so the wrapper **rejects** such values for macro delivery rather than escaping them (fail closed; see open item O-13).
 
 #### MFA administrators

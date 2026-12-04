@@ -315,7 +315,7 @@ class OIDCBearerMiddleware:
 
     async def _get_jwks(self) -> dict:
         """Fetch and return JWKS dict (preserved for backward compatibility)."""
-        import httpx
+        import httpx2 as httpx
         discovery_url = f"{self.issuer}/.well-known/openid-configuration"
         async with httpx.AsyncClient() as client:
             disc = await client.get(discovery_url, timeout=10)

@@ -1,10 +1,11 @@
 [project]
 name = "ibm-sp-mcp-server"
-version = "1.0.0"
+version = "1.1.1"
 description = "MCP Server for IBM Storage Protect - AI-powered administration and automation"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {file = "LICENSE"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     {name = "IBM SP MCP Server Contributors"}
 ]
@@ -21,7 +22,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: System Administrators",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -87,15 +87,13 @@ dev = [
     "mypy>=1.0.0",
 ]
 sse = [
-    "mcp[sse]>=2.3.0,<2.4.0",
     "starlette>=1.0.0",
     "uvicorn>=0.23.0",
-    "httpx>=0.24.0",
     "PyJWT[crypto]>=2.8.0",
 ]
 
 [build-system]
-requires = ["setuptools>=61.0", "wheel", "build>=0.10.0"]
+requires = ["setuptools>=77.0", "wheel", "build>=0.10.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.package-data]

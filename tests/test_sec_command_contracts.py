@@ -458,7 +458,7 @@ class TestDispatcherValidation:
         finally:
             current_audit_user.reset(tok)
         audit = next(str(c[0][0]) for c in admc.execute.call_args_list if "SCRATCHPADENTRY" in str(c))
-        inner = audit.split('DESCRIPTION="', 1)[1].rstrip('"')
+        inner = audit.split('DATA="', 1)[1].rstrip('"')
         assert len(inner) <= 250 and "'" not in inner and '"' not in inner
 
     def test_strict_audit_failure_clears_execution_credentials(self, monkeypatch):

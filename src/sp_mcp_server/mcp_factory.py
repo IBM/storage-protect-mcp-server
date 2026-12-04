@@ -12,7 +12,7 @@ from logging.handlers import RotatingFileHandler
 import inspect
 import jsonschema
 import contextvars
-from typing import Any, Sequence, List, Dict, Optional, Set, FrozenSet
+from typing import Any, Sequence, List, Dict, Optional, Set, FrozenSet, Tuple
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.server import ServerRequestContext
@@ -81,7 +81,7 @@ _SP_HANDLER_ATTR = "_sp_mcp_handler"
 _legacy_artifacts: List[str] = []
 
 # Libraries whose DEBUG output can contain request bodies, headers or tokens.
-_QUIET_LOGGERS = ("mcp", "httpx", "httpcore", "starlette")
+_QUIET_LOGGERS = ("mcp", "httpx", "httpx2", "httpcore", "httpcore2", "starlette")
 
 _SENSITIVE_KEY = r"[\w.-]*(?:pass(?:word|wd|phrase)|pwd|secret|token|api[_-]?key|authorization)[\w.-]*"
 _REDACT_KV = re.compile(
@@ -691,6 +691,7 @@ def create_mcp_server(
         # ── Dynamic Auth Challenge Interceptor ──────────────────────────────
         auth_mode = os.environ.get("SP_MCP_AUTH_MODE", "service_account").lower()
         session = None
+        delegated_credentials: Optional[Tuple[str, str]] = None
         if auth_mode == "dynamic" and name != "authenticate_session":
             current_sub = current_audit_user.get()  # Injected by OIDC middleware
             conn_id = current_connection_id.get()   # Injected by SSE transport handler
@@ -780,8 +781,14 @@ def create_mcp_server(
             if not session.oidc_subject:
                 current_audit_user.set(session.username)
 
-            # Apply delegated execution credentials
-            current_execution_credentials.set((session.username, session.password))
+            # A lease whose password was cleared (revoked/expired mid-call) must not run
+            # anything, and in particular must not fall back to the service account.
+            if not session.password:
+                return [TextContent(type="text", text=json.dumps(challenge_payload, indent=2))]
+
+            # Applied just before execution (after every early return below) so the
+            # delegated credentials never outlive a rejected call.
+            delegated_credentials = (session.username, session.password)
 
         # ── OA-8 & INT-2: Enforce live OIDC request privilege & token lifetime at call time ──
         effective_privileges: Optional[FrozenSet[str]] = None
@@ -843,6 +850,9 @@ def create_mcp_server(
                 "message": f"Invalid value for argument '{e.field}'.",
             }))]
 
+        if delegated_credentials is not None:
+            current_execution_credentials.set(delegated_credentials)
+
         # ── POL-4: emit attribution scratchpad entry for write operations ─────
         correlation_id = None
         try:
@@ -872,9 +882,14 @@ def create_mcp_server(
                 logger.info("POL-4: Emitting audit correlation: %s", sanitized_msg)
                 strict_audit = os.environ.get("SP_MCP_STRICT_AUDIT", "0") == "1"
                 try:
+                    # Documented syntax: DEFINE SCRATCHPADENTRY major minor subject
+                    # LINE=n DATA="text". Tool names (snake_case) and the hex correlation
+                    # id only use characters allowed in the category/subject fields.
                     _stdout, _stderr, _code = await asyncio.to_thread(
                         admc_cli.execute,
-                        f'DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="{sanitized_msg}"',
+                        f'DEFINE SCRATCHPADENTRY MCP_AUDIT {name} {correlation_id} '
+                        f'LINE=1 DATA="{sanitized_msg}"',
+                        privilege=tool_privilege,
                     )
                     if _code != 0:
                         # RG-4 / NR-4: Explicit ERROR so SIEM/log aggregators can detect audit gaps.

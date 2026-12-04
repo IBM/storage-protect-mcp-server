@@ -86,7 +86,7 @@ pip install --upgrade pip
 
 ```bash
 # With the virtual environment active
-pip install ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+pip install ibm_sp_mcp_server-1.1.1-py3-none-any.whl
 ```
 
 ### From source (development)

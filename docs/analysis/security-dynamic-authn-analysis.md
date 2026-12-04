@@ -198,7 +198,7 @@ When authentication or step-up verification is required, the tool responds with 
 
 3. **Dual-Identity Compound Audit Trail (POL-4 / NR-1)**:
    - In dynamic authentication mode, every state-changing command emits a compound audit entry binding both the calling OIDC user and the delegated Storage Protect administrator ID:
-     `DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT oidc_user=<sub/user_id> sp_admin=<sp_admin> tool=<name> priv=<priv> corr=<uuid>"`
+     `DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT oidc_user=<sub/user_id> sp_admin=<sp_admin> tool=<name> priv=<priv> corr=<uuid>"`
    - In `stdio` mode (without OIDC tokens), `oidc_user` records `stdio` or `local`.
    - If strict audit mode is enabled (`SP_MCP_STRICT_AUDIT=1` / `NR-4`), write failures immediately abort tool execution.
 

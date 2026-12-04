@@ -16,7 +16,7 @@ import threading
 import time
 from unittest.mock import MagicMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 import sp_mcp_server.mcp_factory as factory

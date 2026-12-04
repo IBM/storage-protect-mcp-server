@@ -480,7 +480,7 @@ async def _call_tool(
         try:
             await asyncio.to_thread(
                 admc_cli.execute,
-                f'DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="{audit_msg}"'
+                f'DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="{audit_msg}"'
             )
         except Exception as audit_exc:
             # Non-fatal: log but do not block the actual command
@@ -669,7 +669,7 @@ Two cases are now explicitly handled:
 ```python
 _stdout, _stderr, _code = await asyncio.to_thread(
     admc_cli.execute,
-    f'DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="{audit_msg}"',
+    f'DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="{audit_msg}"',
 )
 if _code != 0:
     logger.error(

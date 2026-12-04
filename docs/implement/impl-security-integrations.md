@@ -184,7 +184,7 @@ import os
 import logging
 from typing import Optional
 
-import httpx
+import httpx2 as httpx
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -1003,7 +1003,7 @@ keyring.delete_password('ibm-sp-mcp-server', 'mcp-svc-test')
 | INT | Runtime dependencies | Optional dependencies |
 |-----|--------------------|-----------------------|
 | INT-1 (LDAP) | None (server-side only) | — |
-| INT-2 (OAuth) | `mcp[sse]`, `starlette`, `uvicorn`, `pyjwt`, `httpx` | `cryptography` (for RS256/ES256 key parsing) |
+| INT-2 (OAuth) | `mcp`, `starlette`, `uvicorn`, `pyjwt`, `httpx2` (installed with `mcp` 2.x) | `cryptography` (for RS256/ES256 key parsing) |
 | INT-3 (Secrets ref) | `keyring` *(already in `pyproject.toml`)* | `secretstorage` (Linux), `keyrings.alt` (headless) |
 | INT-4 (keyring) | `keyring` *(already in `pyproject.toml`)* | `secretstorage` (Linux), `keyrings.alt` (headless) |
 

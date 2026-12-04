@@ -6,9 +6,9 @@ through AI assistants. Provides modular architecture with specialized
 micro-mcp-servers for different administrative domains.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.1.1"
 __author__ = "IBM SP MCP Server Contributors"
-__license__ = "MIT"
+__license__ = "Apache-2.0"
 
 # Package metadata
 __all__ = [

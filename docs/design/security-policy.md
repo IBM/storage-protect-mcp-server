@@ -150,7 +150,7 @@ sequenceDiagram
     Note over MCP: tool=delete_admin, priv=system, user=user@corp.com
     MCP->>MCP: correlation_id = uuid4().hex[:12] = "a3f8b2c19d44"
     MCP->>Log: INFO POL-4: Emitting MCP_AUDIT user=user@corp.com tool=delete_admin priv=system corr=a3f8b2c19d44
-    MCP->>SP: DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT user=user@corp.com tool=delete_admin priv=system corr=a3f8b2c19d44"
+    MCP->>SP: DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT user=user@corp.com tool=delete_admin priv=system corr=a3f8b2c19d44"
     alt Audit write OK
         SP-->>MCP: ANR0000I OK
         MCP->>SP: REMOVE ADMIN testadmin (actual command)

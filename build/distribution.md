@@ -45,7 +45,7 @@ This guide explains how to build and distribute the IBM Storage Protect MCP Serv
 3. **Locate the wheel file**:
    ```bash
    ls -lh dist/
-   # Output: ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+   # Output: ibm_sp_mcp_server-1.1.1-py3-none-any.whl
    ```
 
 ### Manual Build (Alternative)
@@ -117,15 +117,15 @@ pip install --upgrade pip
 **Option A: Install from local wheel file**
 ```bash
 # Copy wheel file to server
-scp ibm_sp_mcp_server-1.0.0-py3-none-any.whl user@server:/opt/sp-mcp-server/
+scp ibm_sp_mcp_server-1.1.1-py3-none-any.whl user@server:/opt/sp-mcp-server/
 
 # Install
-pip install ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+pip install ibm_sp_mcp_server-1.1.1-py3-none-any.whl
 ```
 
 **Option B: Install from remote URL**
 ```bash
-pip install https://example.com/path/to/ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+pip install https://example.com/path/to/ibm_sp_mcp_server-1.1.1-py3-none-any.whl
 ```
 
 **Option C: Install from PyPI (when published)**
@@ -226,12 +226,12 @@ py -3.11 -m venv venv
 ```powershell
 # Copy wheel file to Windows machine
 # Then install
-pip install ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+pip install ibm_sp_mcp_server-1.1.1-py3-none-any.whl
 ```
 
 **Option B: Install from remote URL**
 ```powershell
-pip install https://example.com/path/to/ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+pip install https://example.com/path/to/ibm_sp_mcp_server-1.1.1-py3-none-any.whl
 ```
 
 **Option C: Install from PyPI (when published)**
@@ -290,11 +290,13 @@ Edit `pyproject.toml`:
 ```toml
 [project]
 name = "ibm-sp-mcp-server"
-version = "1.0.0"  # Update this line
+version = "1.1.1"  # Update this line
 ```
 
 ### Version History
 
+- **1.1.1** - Credential-delivery, logging and dynamic-authentication hardening; MCP SDK 2.x
+- **1.1.0** - Security hardening release (least-privilege credentials, dynamic authentication)
 - **1.0.0** - Initial stable release with wheel distribution support
 - **0.1.0** - Development version
 
@@ -311,7 +313,7 @@ Share the wheel file directly with users:
 ./build/build_wheel.sh
 
 # Share the file
-scp dist/ibm_sp_mcp_server-1.0.0-py3-none-any.whl user@target:/tmp/
+scp dist/ibm_sp_mcp_server-1.1.1-py3-none-any.whl user@target:/tmp/
 ```
 
 ### 2. Internal Package Repository
@@ -331,7 +333,7 @@ Attach wheel files to GitHub releases:
 2. Upload the wheel file as a release asset
 3. Users can download and install:
    ```bash
-   pip install https://github.com/IBM/ibm-storage-protect-mcp-server/releases/download/v1.0.0/ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+   pip install https://github.com/IBM/ibm-storage-protect-mcp-server/releases/download/v1.1.1/ibm_sp_mcp_server-1.1.1-py3-none-any.whl
    ```
 
 ### 4. PyPI (Public Python Package Index)

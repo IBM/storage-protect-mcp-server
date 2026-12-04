@@ -49,7 +49,7 @@ sequenceDiagram
     Factory->>Factory: Generate correlation_id = uuid4().hex[:12]
     
     Factory->>LocalLog: INFO POL-4: Emitting MCP_AUDIT user=admin@corp.com tool=delete_node priv=policy corr=a3f8b2c19d44
-    Factory->>SP: DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT user=admin@corp.com tool=delete_node priv=policy corr=a3f8b2c19d44"
+    Factory->>SP: DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT user=admin@corp.com tool=delete_node priv=policy corr=a3f8b2c19d44"
     Note over Factory,SP: Audit description is sanitized (quotes stripped, length <= 250)
     
     alt Audit Write Succeeded

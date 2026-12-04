@@ -86,8 +86,9 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 # ── CRED-2: no secret on the dsmadmc command line ────────────────────────────
 # Credentials reach dsmadmc through a per-call -CREDENTIALSFILE (or, for service
-# accounts, the PASSWORDACCESS GENERATE stash). Commands whose text embeds a secret
-# run through the documented MACRO command from a second per-call file.
+# accounts, the PASSWORDACCESS GENERATE stash). Commands whose text embeds a secret,
+# and commands with a quoted value containing blanks (batch mode cannot carry double
+# quotes), run through the documented MACRO command from a second per-call file.
 #
 # Credentials-file layout (IBM dsmadmc reference, -CREDENTIALSFILE): a plain text file of
 # exactly two lines, the administrator ID then the password, each beginning in column 1,
@@ -222,6 +223,24 @@ def startup_credential_check() -> None:
             pass
 
 
+def _needs_macro_for_quoting(tokens: List[str]) -> bool:
+    """True when a value with blanks must keep its quotation marks to reach the server.
+
+    The command is tokenised with shlex, which removes the quotes, and the tokens are
+    passed to dsmadmc as separate batch-mode arguments. IBM documents that batch mode
+    cannot reliably carry double-quoted text ("Do not use double quotation marks for
+    commands in batch mode"), so a value such as DESCRIPTION="a b" would arrive as
+    ``DESCRIPTION=a b``. A macro file keeps the quotes (macro syntax uses double
+    quotation marks), so such commands run through it.
+
+    SELECT is excluded: its quoted argument is only a grouping device for the SQL text,
+    which the server reads correctly once the quotes are gone.
+    """
+    if not tokens or tokens[0].upper() == "SELECT":
+        return False
+    return any(re.search(r"\s", token) for token in tokens[1:])
+
+
 def _check_command(command: str) -> List[str]:
     """Wrapper backstop (SEC-INJECT layer 3): validate and tokenise *command*.
 
@@ -321,13 +340,14 @@ class DsmAdmcWrapper:
         KeyboardInterrupt.
         """
         tokens = _check_command(command)
-        if secret_command:
+        via_macro = secret_command or _needs_macro_for_quoting(tokens)
+        if via_macro:
             _check_macro_safe(command)  # before anything is written to disk
         with contextlib.ExitStack() as stack:
             cred_path = None
             if not use_stash:
                 cred_path = stack.enter_context(write_credentials_file(admin_id, password))
-            if secret_command:
+            if via_macro:
                 macro = stack.enter_context(_secret_file(command + "\n", ".mac"))
                 tokens = ["macro", macro]  # documented MACRO command, run in the batch session
             args = self._build_argv(
@@ -438,6 +458,10 @@ class DsmAdmcWrapper:
         if not (admin_id and password):
             delegated = current_execution_credentials.get()
             if delegated:
+                if not all(delegated):
+                    # A delegated session whose credential was cleared (revoked or expired
+                    # mid-call) must never fall back to the service account.
+                    return "", "Delegated session credentials are no longer available.", 1
                 admin_id, password = delegated
 
         if admin_id and password:

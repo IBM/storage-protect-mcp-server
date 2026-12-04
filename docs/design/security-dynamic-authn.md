@@ -232,7 +232,7 @@ To prevent forensic attribution collapse and non-repudiation failures in multi-t
 2. **Activity Log Correlation Format**:
    All mutating commands executed in dynamic authentication mode emit a structured compound audit record to the IBM Storage Protect Activity Log via `DEFINE SCRATCHPADENTRY`. Audit strings are strictly sanitized (double quotes stripped, length capped at 250 characters) to prevent command injection:
    ```
-   DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT oidc_user=bob_oidc sp_admin=admin_alice tool=delete_node priv=policy corr=e8f7a192b0c3"
+   DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT oidc_user=bob_oidc sp_admin=admin_alice tool=delete_node priv=policy corr=e8f7a192b0c3"
    ```
 3. **Forensic Guarantees**:
    * If User Bob (`bob_oidc`) invokes an MCP tool using Alice's delegated SP lease (`admin_alice`), the audit record irrevocably binds both principals, making unauthorized delegation or rogue actions instantly discoverable in forensic reviews.

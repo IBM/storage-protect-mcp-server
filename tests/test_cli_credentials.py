@@ -395,7 +395,30 @@ class TestWrapperBackstop:
 
     def test_legitimate_commands_pass(self, run):
         DsmAdmcWrapper(_cfg("system")).execute('DEFINE SCRIPT S1 "QUERY STATUS" DESCRIPTION="a b"')
-        assert "QUERY STATUS" in run[0]["args"]
+        # Quoted values with blanks keep their quotation marks only inside a macro file.
+        assert run[0]["macro_content"].strip() == 'DEFINE SCRIPT S1 "QUERY STATUS" DESCRIPTION="a b"'
+
+    def test_quoted_value_with_blanks_goes_through_macro_not_argv(self, run):
+        DsmAdmcWrapper(_cfg("system")).execute('DEFINE SCRATCHPADENTRY MCP_AUDIT t c LINE=1 DATA="x y"')
+        call = run[0]
+        assert call["args"][-2] == "macro" and "DATA=x y" not in call["args"]
+        assert call["macro_content"].strip().endswith('LINE=1 DATA="x y"')
+        assert call["macro_mode"] == 0o600 and not os.path.exists(call["macro_path"])
+        assert os.listdir(os.environ["SP_MCP_CRED_DIR"]) == []
+
+    @pytest.mark.parametrize("command", [
+        "QUERY NODE N1",
+        'DEFINE SCRIPT S1 DESCRIPTION="single"',
+        "SELECT admin_name FROM admins WHERE \"upper(admin_name)=upper('X')\"",
+        "SELECT a FROM t WHERE \"b = 'x y'\"",
+    ])
+    def test_values_without_blanks_and_select_stay_on_argv(self, run, command):
+        DsmAdmcWrapper(_cfg("system")).execute(command)
+        assert "macro" not in run[0]["args"] and "macro_path" not in run[0]
+
+    def test_macro_unsafe_quoted_value_rejected(self, run):
+        out, err, code = DsmAdmcWrapper(_cfg("system")).execute('DEFINE SCRIPT S1 DESCRIPTION="a %1 b"')
+        assert code == 1 and err.startswith("VALIDATION_ERROR") and run == []
 
     def test_leading_dash_after_verb_only_blocks_positional(self, run):
         # a '-' later in the command (option-like values such as DOMAIN=x-y) is untouched

@@ -205,9 +205,9 @@ To maintain compliance with the MCP server network security controls, configure 
 4. **Activity Log Correlation & Audit Trail (POL-4)**:
    - Before executing write operations (`system`, `policy`, `storage`, `operator`), [`handle_call_tool()`](../../src/sp_mcp_server/mcp_factory.py:361) records an audit entry to the SP Activity Log using `DEFINE SCRATCHPADENTRY`:
      - **Static Service Account Mode**:
-       `DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT user=<user_id> tool=<name> priv=<priv> corr=<uuid>"`
+       `DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT user=<user_id> tool=<name> priv=<priv> corr=<uuid>"`
      - **Dynamic Authentication Mode (Dual-Identity Compound Attribution, NR-1 / DAUTH-10)**:
-       `DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT oidc_user=<sub/user_id> sp_admin=<sp_admin> tool=<name> priv=<priv> corr=<uuid>"`
+       `DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT oidc_user=<sub/user_id> sp_admin=<sp_admin> tool=<name> priv=<priv> corr=<uuid>"`
        This irrevocably correlates both the calling client/OIDC identity and the delegated SP administrator username, eliminating ambiguity in multi-tenant environments.
    - If writing the audit record fails, the failure is immediately logged at `ERROR` level (`SECURITY [POL-4 / RG-4]`) with correlation metadata for SIEM detection. Under strict audit mode (`SP_MCP_STRICT_AUDIT=1` / `NR-4`), write failures immediately abort tool execution.
 
@@ -353,7 +353,7 @@ flowchart TD
     end
 
     subgraph SPAuditLog [3. IBM Storage Protect ACTLOG Layer]
-        D -->|Write Privileges: system, policy, storage, operator| G["DEFINE SCRATCHPADENTRY MCP_AUDIT\nDESCRIPTION='MCP_AUDIT oidc_user=&lt;sub&gt; sp_admin=&lt;admin&gt; tool=&lt;name&gt; priv=&lt;priv&gt; corr=&lt;uuid&gt;'"]
+        D -->|Write Privileges: system, policy, storage, operator| G["DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1\nDATA='MCP_AUDIT oidc_user=&lt;sub&gt; sp_admin=&lt;admin&gt; tool=&lt;name&gt; priv=&lt;priv&gt; corr=&lt;uuid&gt;'"]
         G --> H[(Storage Protect Server ACTLOG)]
         H -.-> H1["• Server Timestamp & Msg Sequence\n• SP Service Account Session ID\n• Retained via SET SCRATCHPADRETENTION (90d)\n• Searchable: QUERY ACTLOG SEARCH=corr=&lt;uuid&gt;"]
     end

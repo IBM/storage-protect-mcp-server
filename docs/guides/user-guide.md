@@ -198,7 +198,7 @@ The MCP server handles credentials with several layered controls:
 Every write operation (tools requiring `system`, `policy`, `storage`, or `operator` privilege) emits a forensic correlation record to the IBM SP Activity Log before executing:
 
 ```
-DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT user=admin_alice tool=delete_admin priv=system corr=a3f8b2c19d44"
+DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT user=admin_alice tool=delete_admin priv=system corr=a3f8b2c19d44"
 ```
 
 The record explicitly attributes the action to the authenticated user (`user=...`), captured from OIDC tokens (`sub`), dynamic authentication sessions, or the environment.

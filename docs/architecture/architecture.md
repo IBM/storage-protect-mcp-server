@@ -191,7 +191,7 @@ sequenceDiagram
 
     opt Write Operation (tool required_privilege in {system, policy, storage, operator})
         note over Server: POL-4 / NR-1: Compound Audit Record Generation
-        Server->>Wrapper: execute('DEFINE SCRATCHPADENTRY MCP_AUDIT DESCRIPTION="MCP_AUDIT oidc_user=... sp_admin=... tool=... corr=<uuid>"')
+        Server->>Wrapper: execute('DEFINE SCRATCHPADENTRY MCP_AUDIT <tool> <corr> LINE=1 DATA="MCP_AUDIT oidc_user=... sp_admin=... tool=... corr=<uuid>"')
         Wrapper->>SP: dsmadmc DEFINE SCRATCHPADENTRY ...
         SP-->>Wrapper: OK / Error
         alt Audit write fails

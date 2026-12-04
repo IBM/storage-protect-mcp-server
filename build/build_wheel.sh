@@ -38,16 +38,33 @@ if [ "${1:-}" = "clean" ]; then
     exit 0
 fi
 
+# Determine Python command
+if [ -n "${PYTHON:-}" ]; then
+    PYTHON_CMD="$PYTHON"
+elif [ -n "${VIRTUAL_ENV:-}" ] && [ -x "${VIRTUAL_ENV}/bin/python" ]; then
+    PYTHON_CMD="${VIRTUAL_ENV}/bin/python"
+elif [ -x "${PROJECT_ROOT}/venv/bin/python" ]; then
+    PYTHON_CMD="${PROJECT_ROOT}/venv/bin/python"
+elif command -v python3.11 >/dev/null 2>&1; then
+    PYTHON_CMD="python3.11"
+elif command -v python3.12 >/dev/null 2>&1; then
+    PYTHON_CMD="python3.12"
+elif command -v python3.10 >/dev/null 2>&1; then
+    PYTHON_CMD="python3.10"
+else
+    PYTHON_CMD="python3"
+fi
+
 # Check Python version
-PYTHON_VERSION=$(python3 --version 2>&1 | awk '{print $2}')
+PYTHON_VERSION=$($PYTHON_CMD --version 2>&1 | awk '{print $2}')
 REQUIRED_VERSION="3.10"
 
-if ! python3 -c "import sys; exit(0 if sys.version_info >= (3, 10) else 1)"; then
+if ! $PYTHON_CMD -c "import sys; exit(0 if sys.version_info >= (3, 10) else 1)"; then
     echo -e "${RED}Error: Python 3.10 or higher is required. Found: $PYTHON_VERSION${NC}"
     exit 1
 fi
 
-echo -e "${GREEN}✓ Python version check passed: $PYTHON_VERSION${NC}"
+echo -e "${GREEN}✓ Python version check passed: $PYTHON_VERSION ($PYTHON_CMD)${NC}"
 
 # Clean previous builds
 clean_artifacts
@@ -55,12 +72,12 @@ clean_artifacts
 # Install/upgrade build tools
 echo ""
 echo -e "${YELLOW}Installing/upgrading build tools...${NC}"
-python3 -m pip install --upgrade pip build wheel setuptools
+$PYTHON_CMD -m pip install --upgrade pip build wheel setuptools
 
 # Build the wheel
 echo ""
 echo -e "${YELLOW}Building wheel distribution...${NC}"
-python3 -m build --wheel
+$PYTHON_CMD -m build --wheel
 
 # Check if build was successful
 if [ ! -d "dist" ] || [ -z "$(ls -A dist/*.whl 2>/dev/null)" ]; then

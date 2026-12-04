@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import os
 import sys
 import logging
@@ -125,6 +126,21 @@ async def main():
 
     if args.transport == "http":
         # ── INT-2: HTTP/SSE transport with OIDC bearer auth ───────────────────
+        # Fail at startup, not as a 401 on every request, if an HTTP dependency is missing.
+        missing = []
+        for module in ("uvicorn", "starlette", "jwt", "httpx2"):
+            try:
+                importlib.import_module(module)
+            except ImportError:
+                missing.append(module)
+        if missing:
+            logger.error(
+                "INT-2: --transport http requires missing package(s): %s. "
+                "Install them with: pip install \".[sse]\"",
+                ", ".join(missing),
+            )
+            sys.exit(1)
+
         import uvicorn
         from .http_server import create_http_app
 

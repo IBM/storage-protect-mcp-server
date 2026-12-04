@@ -5,8 +5,8 @@ This is a quick reference for installing the IBM Storage Protect MCP Server usin
 ## Download Wheel
 
 Get the latest wheel file:
-- **Version**: 1.0.0
-- **Filename**: `ibm_sp_mcp_server-1.0.0-py3-none-any.whl`
+- **Version**: 1.1.1
+- **Filename**: `ibm_sp_mcp_server-1.1.1-py3-none-any.whl`
 - **Size**: ~101KB
 
 Download from:
@@ -28,7 +28,7 @@ python3.11 -m venv venv
 source venv/bin/activate
 
 # 3. Install wheel
-pip install ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+pip install ibm_sp_mcp_server-1.1.1-py3-none-any.whl
 
 # 4. Verify installation
 sp-mcp-server --help
@@ -46,7 +46,7 @@ py -3.11 -m venv venv
 .\venv\Scripts\Activate.ps1
 
 # 3. Install wheel
-pip install ibm_sp_mcp_server-1.0.0-py3-none-any.whl
+pip install ibm_sp_mcp_server-1.1.1-py3-none-any.whl
 
 # 4. Verify installation
 sp-mcp-server --help
