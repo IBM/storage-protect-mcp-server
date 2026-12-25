@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "mcp>=2.3.0,<2.4.0",
+    "mcp>=2.4.1,<2.5.0",
     "python-dotenv>=1.0.0",
     "keyring>=24.0.0",
     "jsonschema>=4.20.0",
